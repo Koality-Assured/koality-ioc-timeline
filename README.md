@@ -28,7 +28,7 @@ This repository implements **Slice 0** of `koality-ioc-timeline`:
 - **Deterministic core IOC extractor**: strictly linear, non-backtracking token scanners for:
   - **IPv4** — strict decimal octets `0–255` (no leading zeros), validated with stdlib `ipaddress.IPv4Address`, rejecting versions like `v1.2.3.4` and overlong dotted numbers like `1.2.3.4.5`.
   - **IPv6** — validated and RFC 5952-normalized via stdlib `ipaddress.IPv6Address` (including bracketed `[addr]:port` and IPv4-mapped `::ffff:192.0.2.x` without double-reporting the embedded IPv4); rejects bare `::`, `HH:MM:SS` times, and MAC addresses.
-  - **Domains** — bounded RFC-shaped ASCII labels (`1–63` chars, total `<= 253`), strictly alphabetic TLD (`2–24` chars) rejecting bare versions (`1.2.3`) and unambiguous non-domain file extensions (`.log`, `.json`, `.yaml`, `.py`, etc.), normalized lowercase.
+  - **Domains** — bounded RFC-shaped ASCII labels (`1–63` chars, total `<= 253`), strictly alphabetic TLD (`2–24` chars) rejecting bare versions (`1.2.3`) and unambiguous non-domain file extensions (`.log`, `.json`, `.yaml`, `.txt`, `.csv`, etc.). Real gTLDs/ccTLDs (such as `.io`, `.app`, `.dev`, `.zip`, `.md`, `.py`, `.sh`) are intentionally preserved. Normalized lowercase.
   - **Hashes** — word-boundary anchored **MD5** (32 hex), **SHA-1** (40 hex), and **SHA-256** (64 hex), normalized lowercase.
 - **Dual findings outputs**:
   - **Koality Findings Envelope v0 JSON** (`--envelope-out`, or stdout by default), validated against the vendored frozen schema [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), carrying `ext_ioc_type`, `ext_ioc_value`, `ext_ioc_byte_offset`, and `ext_ioc_line_byte_offset`.

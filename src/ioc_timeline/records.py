@@ -30,6 +30,13 @@ class LogRecord:
     normalized_utc_timestamp: str | None
     precision: str
     schema_version: str = RECORD_SCHEMA_VERSION
+    char_byte_offsets: tuple[int, ...] | None = None
+
+    def char_to_stream_byte_offset(self, char_index: int) -> int:
+        """Convert a character index within ``raw_line`` to an exact raw stream byte offset."""
+        if self.char_byte_offsets is not None:
+            return self.byte_offset + self.char_byte_offsets[char_index]
+        return self.byte_offset + len(self.raw_line[:char_index].encode("utf-8"))
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize record fields to a deterministic JSON-compatible dict."""
@@ -44,6 +51,44 @@ class LogRecord:
             "source_format": self.source_format,
             "source_path": self.source_path,
         }
+
+
+def _decode_with_byte_offsets(raw_bytes: bytes) -> tuple[str, tuple[int, ...] | None]:
+    """Decode bytes as UTF-8 (replace) while tracking exact raw byte offsets per char.
+
+    Valid UTF-8 takes the fast path returning ``None`` for the offset table. When
+    invalid bytes are present, each U+FFFD replacement char maps to its actual raw
+    byte offset rather than expanding by +2 bytes during re-encoding.
+    """
+    try:
+        return raw_bytes.decode("utf-8", errors="strict"), None
+    except UnicodeDecodeError:
+        pass
+
+    text_parts: list[str] = []
+    offsets: list[int] = []
+    pos = 0
+    total = len(raw_bytes)
+    while pos < total:
+        try:
+            valid = raw_bytes[pos:].decode("utf-8", errors="strict")
+            for ch in valid:
+                offsets.append(pos)
+                text_parts.append(ch)
+                pos += len(ch.encode("utf-8"))
+            break
+        except UnicodeDecodeError as exc:
+            if exc.start > 0:
+                valid = raw_bytes[pos : pos + exc.start].decode("utf-8")
+                for ch in valid:
+                    offsets.append(pos)
+                    text_parts.append(ch)
+                    pos += len(ch.encode("utf-8"))
+            offsets.append(pos)
+            text_parts.append("\ufffd")
+            pos += max(1, exc.end - exc.start)
+    offsets.append(total)
+    return "".join(text_parts), tuple(offsets)
 
 
 def _classify_precision(fractional: str | None) -> str:
@@ -141,7 +186,7 @@ def parse_stream_bytes(data: bytes, source_path: str) -> list[tuple[int, LogReco
     for raw_bytes in data.splitlines(keepends=True):
         line_number += 1
         stripped_bytes = raw_bytes.rstrip(b"\r\n")
-        raw_line = stripped_bytes.decode("utf-8", errors="replace")
+        raw_line, char_byte_offsets = _decode_with_byte_offsets(stripped_bytes)
         raw_ts, utc_ts, precision = extract_timestamp(raw_line)
         record = LogRecord(
             raw_line=raw_line,
@@ -152,6 +197,7 @@ def parse_stream_bytes(data: bytes, source_path: str) -> list[tuple[int, LogReco
             raw_timestamp=raw_ts,
             normalized_utc_timestamp=utc_ts,
             precision=precision,
+            char_byte_offsets=char_byte_offsets,
         )
         records.append((line_number, record))
         offset += len(raw_bytes)

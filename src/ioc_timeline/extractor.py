@@ -20,6 +20,34 @@ _IPV6_TOKEN_RE = re.compile(r"[0-9A-Fa-f:.]+")
 _IPV4_TOKEN_RE = re.compile(r"\d+(?:\.\d+){3}")
 _DOMAIN_TOKEN_RE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
+# Explicit log key labels permitted immediately before ':' when adjacent to an IPv6 token
+# (e.g. 'src:2001:db8::1', 'ipv6:2001:db8::1'). Unknown prefixes like 'z200:db8::1' are rejected.
+_IPV6_KEY_LABELS = frozenset(
+    {
+        "addr",
+        "address",
+        "client",
+        "client_ip",
+        "dest",
+        "dst",
+        "dst_ip",
+        "from",
+        "host",
+        "iface",
+        "ip",
+        "ipv6",
+        "node",
+        "peer",
+        "remote",
+        "remote_addr",
+        "source",
+        "src",
+        "src_ip",
+        "target",
+        "to",
+    }
+)
+
 # Conservative set of unambiguous non-domain file extensions rejected as bare domains.
 # Real gTLDs/ccTLDs such as .io, .app, .dev, .zip, .md, .sh are intentionally excluded.
 _IGNORED_FILE_EXTENSIONS = frozenset(
@@ -117,7 +145,7 @@ def _extract_hashes(
         if not all(ch in _HEX_CHARS for ch in token):
             continue
         start, end = match.span()
-        byte_offset = record.byte_offset + len(line[:start].encode("utf-8"))
+        byte_offset = record.char_to_stream_byte_offset(start)
         claimed.append((start, end))
         matches.append(
             IOCMatch(
@@ -151,6 +179,32 @@ def _trim_ipv6_token(token: str, start: int, end: int) -> tuple[str, int, int]:
     return token, start, end
 
 
+def _strip_known_ipv6_key_prefix(
+    line: str,
+    raw_token: str,
+    raw_start: int,
+) -> tuple[str, int] | None:
+    """Strip an explicit allowlisted ``key:`` label at a non-alnum boundary.
+
+    Rejects unknown prefixes like ``z200:db8::1`` or ``café2001:db8::1``.
+    """
+    colon_rel = raw_token.find(":")
+    if colon_rel == -1 or raw_token[colon_rel:].startswith("::"):
+        return None
+    colon_abs = raw_start + colon_rel
+    label_start = raw_start
+    while label_start > 0 and (
+        line[label_start - 1].isalnum() or line[label_start - 1] == "_"
+    ):
+        label_start -= 1
+    if label_start > 0 and line[label_start - 1].isalnum():
+        return None
+    label = line[label_start:colon_abs].lower()
+    if label not in _IPV6_KEY_LABELS:
+        return None
+    return raw_token[colon_rel + 1 :], colon_abs + 1
+
+
 def _extract_ipv6(
     line: str,
     record: LogRecord,
@@ -163,25 +217,19 @@ def _extract_ipv6(
         if raw_token.count(":") < 2:
             continue
         raw_start, raw_end = match.span()
-        token, start, end = _trim_ipv6_token(raw_token, raw_start, raw_end)
-        # Handle key:value prefixes whose trailing characters are hex (e.g. 'src:2001:db8::1',
-        # 'ipv6:2001:db8::1') while still rejecting stuck prefixes like 'z2001:db8::1'.
-        if (
-            raw_start > 0
-            and _is_alnum_ascii(line[raw_start - 1])
-            and start == raw_start
-        ):
-            first_colon = token.find(":")
-            if 1 <= first_colon <= 3 and not token[first_colon:].startswith("::"):
-                token = token[first_colon + 1 :]
-                start += first_colon + 1
-            else:
+        if raw_start > 0 and line[raw_start - 1].isalnum():
+            stripped = _strip_known_ipv6_key_prefix(line, raw_token, raw_start)
+            if stripped is None:
                 continue
+            token, start = stripped
+            token, start, end = _trim_ipv6_token(token, start, raw_end)
+        else:
+            token, start, end = _trim_ipv6_token(raw_token, raw_start, raw_end)
         if not token or token == "::" or token.count(":") < 2:
             continue
         if _overlaps((start, end), claimed):
             continue
-        if end < len(line) and _is_alnum_ascii(line[end]):
+        if end < len(line) and line[end].isalnum():
             continue
         try:
             addr = ipaddress.IPv6Address(token)
@@ -192,7 +240,7 @@ def _extract_ipv6(
         normalized = (
             f"::ffff:{addr.ipv4_mapped}" if addr.ipv4_mapped is not None else str(addr)
         )
-        byte_offset = record.byte_offset + len(line[:start].encode("utf-8"))
+        byte_offset = record.char_to_stream_byte_offset(start)
         claimed.append((start, end))
         matches.append(
             IOCMatch(
@@ -234,7 +282,7 @@ def _extract_ipv4(
             addr = ipaddress.IPv4Address(candidate)
         except ipaddress.AddressValueError:
             continue
-        byte_offset = record.byte_offset + len(line[:start].encode("utf-8"))
+        byte_offset = record.char_to_stream_byte_offset(start)
         claimed.append((start, end))
         matches.append(
             IOCMatch(
@@ -289,7 +337,7 @@ def _extract_domains(
             continue
         if tld in _IGNORED_FILE_EXTENSIONS:
             continue
-        byte_offset = record.byte_offset + len(line[:start].encode("utf-8"))
+        byte_offset = record.char_to_stream_byte_offset(start)
         claimed.append((start, end))
         matches.append(
             IOCMatch(

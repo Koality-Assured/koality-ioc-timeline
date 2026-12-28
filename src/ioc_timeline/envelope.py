@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import importlib.resources
 import json
+import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -36,15 +38,67 @@ _LOCATION_HASH_FIELDS = (
     "endpoint",
 )
 _HIGH_CONFIDENCE_TYPES = frozenset({"ipv4", "ipv6", "md5", "sha1", "sha256"})
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_RFC3339_ANY_RE = re.compile(
+    r"\A\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})\Z"
+)
+_RFC3339_UTC_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\Z")
+_EXT_KEY_RE = re.compile(r"\Aext_[a-z0-9]+_[a-z0-9_]+\Z")
 
 
 def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"Non-standard JSON constant not allowed: {token!r}")
 
 
+def _parse_strict_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite JSON float not allowed: {token!r}")
+    return value
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON object key not allowed: {key!r}")
+        obj[key] = val
+    return obj
+
+
+def _reject_lone_surrogates(value: Any) -> None:
+    """Iteratively reject lone UTF-16 surrogates (0xD800..0xDFFF) in parsed JSON."""
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            for ch in item:
+                code = ord(ch)
+                if 0xD800 <= code <= 0xDFFF:
+                    raise ValueError(
+                        f"Lone UTF-16 surrogate code point not allowed: U+{code:04X}"
+                    )
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
 def strict_json_loads(text: str) -> Any:
-    """Parse JSON strictly per RFC 8259, rejecting NaN/Infinity/-Infinity."""
-    return json.loads(text, parse_constant=_reject_json_constant)
+    """Parse JSON strictly per RFC 8259.
+
+    Rejects NaN/Infinity/-Infinity, non-finite floats (e.g. 1e999), duplicate object
+    keys, and lone UTF-16 surrogate code points (raw or decoded from \\uD800..).
+    """
+    parsed = json.loads(
+        text,
+        parse_constant=_reject_json_constant,
+        parse_float=_parse_strict_float,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
+    _reject_lone_surrogates(parsed)
+    return parsed
 
 
 def sha256_hex(text: str) -> str:
@@ -85,14 +139,21 @@ def serialize_jsonl(rows: list[dict[str, Any]]) -> str:
 
 
 def normalize_rfc3339_utc(value: str) -> str:
-    """Parse an RFC 3339 timestamp with timezone and return canonical UTC ending in 'Z'."""
+    """Parse a strict RFC 3339 timestamp with timezone and return canonical UTC 'Z'.
+
+    Rejects surrounding whitespace, CR/LF characters, missing timezone designators,
+    and offsets lacking a colon.
+    """
     if not isinstance(value, str):
         raise ValueError("Timestamp must be a string")
-    raw = value.strip()
-    if not raw or ("T" not in raw and "t" not in raw):
+    if "\n" in value or "\r" in value or value != value.strip():
+        raise ValueError(
+            f"Timestamp must not contain surrounding whitespace or newlines: {value!r}"
+        )
+    if not _RFC3339_ANY_RE.match(value):
         raise ValueError(f"Invalid RFC 3339 timestamp: {value!r}")
 
-    iso_candidate = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    iso_candidate = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     parsed = datetime.fromisoformat(iso_candidate)
     if parsed.tzinfo is None:
         raise ValueError(f"Timestamp must include a timezone designator: {value!r}")
@@ -274,7 +335,7 @@ def validate_envelope(
     data: Any,
     schema: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Validate an envelope dict against the frozen v0 schema."""
+    """Validate an envelope dict against the frozen v0 schema with strict \\A...\\Z checks."""
     resolved_schema = schema if schema is not None else load_envelope_v0_schema()
     validator = Draft202012Validator(
         resolved_schema, format_checker=_build_format_checker()
@@ -283,24 +344,62 @@ def validate_envelope(
     for err in validator.iter_errors(data):
         json_path = ".".join(str(part) for part in err.absolute_path) or "$"
         errors.append(f"{json_path}: {err.message}")
-    if isinstance(data, dict) and isinstance(data.get("findings"), list):
-        for idx, finding in enumerate(data["findings"]):
-            if not isinstance(finding, dict):
-                continue
-            location = finding.get("location")
-            if not isinstance(location, dict):
-                continue
-            start_line = location.get("start_line")
-            end_line = location.get("end_line")
-            if (
-                isinstance(start_line, int)
-                and not isinstance(start_line, bool)
-                and isinstance(end_line, int)
-                and not isinstance(end_line, bool)
-                and end_line < start_line
-            ):
-                errors.append(
-                    f"findings.{idx}.location.end_line: "
-                    f"end_line ({end_line}) must be >= start_line ({start_line})"
-                )
-    return sorted(errors)
+
+    # Enforce strict \A...\Z matching because Python's re '$' accepts a trailing '\n'.
+    if isinstance(data, dict):
+        for key in data:
+            if isinstance(key, str) and key.startswith("ext_"):
+                if not _EXT_KEY_RE.match(key):
+                    errors.append(
+                        f"{key!r}: extension key must strictly match ^ext_[a-z0-9]+_[a-z0-9_]+$"
+                    )
+        if isinstance(data.get("findings"), list):
+            for idx, finding in enumerate(data["findings"]):
+                if not isinstance(finding, dict):
+                    continue
+                for key in finding:
+                    if isinstance(key, str) and key.startswith("ext_"):
+                        if not _EXT_KEY_RE.match(key):
+                            errors.append(
+                                f"findings.{idx}.{key!r}: extension key must strictly match ^ext_[a-z0-9]+_[a-z0-9_]+$"
+                            )
+                for hash_field in ("finding_id", "evidence_hash"):
+                    hash_val = finding.get(hash_field)
+                    if isinstance(hash_val, str) and not _SHA256_RE.match(hash_val):
+                        errors.append(
+                            f"findings.{idx}.{hash_field}: must strictly match 64 lowercase hex chars"
+                        )
+                timestamps = finding.get("timestamps")
+                if isinstance(timestamps, dict):
+                    for ts_field in ("ingested_at", "scan_time"):
+                        ts_val = timestamps.get(ts_field)
+                        if ts_val is None or not isinstance(ts_val, str):
+                            continue
+                        if not _RFC3339_UTC_RE.match(ts_val):
+                            errors.append(
+                                f"findings.{idx}.timestamps.{ts_field}: must strictly match RFC 3339 UTC without trailing newline"
+                            )
+                        else:
+                            try:
+                                normalize_rfc3339_utc(ts_val)
+                            except ValueError as exc:
+                                errors.append(
+                                    f"findings.{idx}.timestamps.{ts_field}: {exc}"
+                                )
+                location = finding.get("location")
+                if not isinstance(location, dict):
+                    continue
+                start_line = location.get("start_line")
+                end_line = location.get("end_line")
+                if (
+                    isinstance(start_line, int)
+                    and not isinstance(start_line, bool)
+                    and isinstance(end_line, int)
+                    and not isinstance(end_line, bool)
+                    and end_line < start_line
+                ):
+                    errors.append(
+                        f"findings.{idx}.location.end_line: "
+                        f"end_line ({end_line}) must be >= start_line ({start_line})"
+                    )
+    return sorted(set(errors))

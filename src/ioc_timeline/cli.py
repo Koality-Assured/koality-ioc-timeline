@@ -29,7 +29,13 @@ EXIT_NO_FINDINGS = 2
 
 def _write_output(target: str, content: str) -> None:
     if target == "-":
-        sys.stdout.write(content)
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            buffer.write(content.encode("utf-8"))
+            buffer.flush()
+        else:
+            sys.stdout.write(content)
+            sys.stdout.flush()
         return
     out_path = validate_output_path(target)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +128,11 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 def _cmd_validate(args: argparse.Namespace) -> int:
     try:
         if args.envelope_file == "-":
-            raw_text = sys.stdin.read()
+            buffer = getattr(sys.stdin, "buffer", None)
+            if buffer is not None:
+                raw_text = buffer.read().decode("utf-8")
+            else:
+                raw_text = sys.stdin.read()
         else:
             path = Path(args.envelope_file)
             if "\x00" in args.envelope_file or not path.is_file():

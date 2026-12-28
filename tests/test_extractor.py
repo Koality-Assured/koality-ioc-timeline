@@ -30,10 +30,12 @@ def test_extracts_valid_ipv6_normalizes_and_avoids_double_report() -> None:
     ]
     assert _extract("src:2001:db8::10") == [("ipv6", "2001:db8::10")]
     assert _extract("ipv6:2001:db8::20") == [("ipv6", "2001:db8::20")]
+    assert _extract("host:2001:db8::30.") == [("ipv6", "2001:db8::30")]
     assert _extract("loopback=::1") == [("ipv6", "::1")]
     assert _extract("mapped=::ffff:203.0.113.7") == [("ipv6", "::ffff:203.0.113.7")]
     assert _extract("hexmapped=::ffff:cb00:7107") == [("ipv6", "::ffff:203.0.113.7")]
-    assert _extract("z2001:db8::1 2001:db8::1g") == []
+    assert _extract("z2001:db8::1 z200:db8::1 2001:db8::1g") == []
+    assert _extract("2001:db8::1café café2001:db8::1 badkey:2001:db8::1") == []
     assert _extract("time=10:15:30 mac=00:11:22:33:44:55 scope=std::vector") == []
 
 
@@ -80,3 +82,20 @@ def test_utf8_multibyte_prefix_yields_exact_byte_offset() -> None:
 @pytest.mark.parametrize("bad_line", ["a" * 500 + ".", "1." * 200, ":" * 300])
 def test_linear_time_on_pathological_inputs(bad_line: str) -> None:
     assert _extract(bad_line) == []
+
+
+def test_invalid_utf8_bytes_do_not_shift_ioc_byte_offsets() -> None:
+    raw = b"\xff\xfe src=192.0.2.10 host=alerts.example.org\n"
+    parsed = parse_stream_bytes(raw, "bad-utf8.log")
+    line_no, record = parsed[0]
+    matches = extract_iocs_from_record(record, line_no)
+    by_type = {m.ioc_type: m for m in matches}
+    assert by_type["ipv4"].byte_offset == raw.index(b"192.0.2.10")
+    assert by_type["domain"].byte_offset == raw.index(b"alerts.example.org")
+
+    # Truncated 2-byte UTF-8 sequence followed by valid indicator
+    raw_trunc = b"\xe2\x82 src=198.51.100.25\n"
+    line_no2, record2 = parse_stream_bytes(raw_trunc, "trunc.log")[0]
+    matches2 = extract_iocs_from_record(record2, line_no2)
+    assert len(matches2) == 1
+    assert matches2[0].byte_offset == raw_trunc.index(b"198.51.100.25")
