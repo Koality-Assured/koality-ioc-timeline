@@ -1,0 +1,4 @@
+2026-12-28T10:15:30Z src=192.0.2.10 dst=198.51.100.25:443 host=Beacon.Example.COM action=allow
+2026-12-28T10:15:31.250-05:00 ipv6=[2001:0db8:0000:0000:0000:0000:0000:0001]:8443 mapped=::ffff:203.0.113.7 url=https://c2-node.sub.example/api
+2026-12-28 10:16:00 hash_md5=D41D8CD98F00B204E9800998ECF8427E sha1=DA39A3EE5E6B4B0D3255BFEF95601890AFD80709 sha256=E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855
+agent=tool v1.2.3 bad_ip=999.1.2.3 overflow=256.0.0.1 leading_zero=01.02.03.04 five_octets=192.0.2.1.5 file=/var/log/error.log cfg=settings.yaml bare_scope=std::vector mac=00:11:22:33:44:55 note=café host=alerts.example.org.

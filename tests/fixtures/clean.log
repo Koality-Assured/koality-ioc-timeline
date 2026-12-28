@@ -1,0 +1,3 @@
+2026-12-28T10:00:00Z service started cleanly version=1.2.3
+2026-12-28 10:00:05 config loaded from /etc/app/settings.yaml
+plain status message without any indicators at 10:00:10
