@@ -31,7 +31,8 @@ def test_extracts_valid_ipv6_normalizes_and_avoids_double_report() -> None:
     assert _extract("src:2001:db8::10") == [("ipv6", "2001:db8::10")]
     assert _extract("ipv6:2001:db8::20") == [("ipv6", "2001:db8::20")]
     assert _extract("loopback=::1") == [("ipv6", "::1")]
-    assert _extract("mapped=::ffff:203.0.113.7") == [("ipv6", "::ffff:cb00:7107")]
+    assert _extract("mapped=::ffff:203.0.113.7") == [("ipv6", "::ffff:203.0.113.7")]
+    assert _extract("hexmapped=::ffff:cb00:7107") == [("ipv6", "::ffff:203.0.113.7")]
     assert _extract("z2001:db8::1 2001:db8::1g") == []
     assert _extract("time=10:15:30 mac=00:11:22:33:44:55 scope=std::vector") == []
 

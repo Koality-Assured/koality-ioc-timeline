@@ -187,7 +187,11 @@ def _extract_ipv6(
             addr = ipaddress.IPv6Address(token)
         except ipaddress.AddressValueError:
             continue
-        normalized = str(addr)
+        # Canonicalize IPv4-mapped IPv6 explicitly so output is byte-identical
+        # across Python 3.11.x/3.12/3.13 patch levels (CPython changed IPv6Address.__str__).
+        normalized = (
+            f"::ffff:{addr.ipv4_mapped}" if addr.ipv4_mapped is not None else str(addr)
+        )
         byte_offset = record.byte_offset + len(line[:start].encode("utf-8"))
         claimed.append((start, end))
         matches.append(

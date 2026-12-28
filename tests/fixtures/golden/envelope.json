@@ -269,14 +269,14 @@
       "ext_ioc_byte_offset": 184,
       "ext_ioc_line_byte_offset": 95,
       "ext_ioc_type": "ipv6",
-      "ext_ioc_value": "::ffff:cb00:7107",
+      "ext_ioc_value": "::ffff:203.0.113.7",
       "finding_id": "dcea4a305613de4b02735f312cae4d8744cfe9ed511f14bc578dec61963cb17b",
       "location": {
         "path": "tests/fixtures/synthetic.log",
         "start_column": 90,
         "start_line": 2
       },
-      "message": "Extracted ipv6: ::ffff:cb00:7107",
+      "message": "Extracted ipv6: ::ffff:203.0.113.7",
       "rule_id": "ioc.ipv6",
       "rule_version": "0.1.0",
       "scanner": {
