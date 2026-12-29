@@ -610,3 +610,121 @@ def test_timeline_cli_invalid_inputs_return_exit_1(
         stdin_bytes=b"1798452090|FILE|h|u|ok\n",
     )
     assert code == EXIT_USAGE_ERROR
+
+
+def test_r1_windows_trailing_dot_space_and_extended_dos_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Extended DOS device names rejected cross-platform.
+    for bad in (
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
+        "conin$.txt",
+        "COM\u00b9",
+        "LPT\u00b3.log",
+    ):
+        with pytest.raises(UnsafePathError, match="DOS device"):
+            validate_output_path(bad)
+
+    if os.name == "nt":
+        for bad in ("out.txt.", "sp.txt ", "sub./ok.txt", "sub /ok.txt"):
+            with pytest.raises(UnsafePathError, match="trailing space or dot"):
+                validate_output_path(bad)
+
+        code, _, _ = _run_cli(
+            [
+                "timeline",
+                "-",
+                "--timeline-jsonl",
+                str(tmp_path / "out.txt"),
+                "--timeline-csv",
+                str(tmp_path / "out.txt") + ".",
+            ],
+            monkeypatch=monkeypatch,
+            capsys=capsys,
+            stdin_bytes=b"1798452090|FILE|h|u|ok\n",
+        )
+        assert code == EXIT_USAGE_ERROR
+
+        code_sp, _, _ = _run_cli(
+            [
+                "timeline",
+                "-",
+                "--timeline-jsonl",
+                str(tmp_path / "sp.txt"),
+                "--timeline-csv",
+                str(tmp_path / "sp.txt") + " ",
+            ],
+            monkeypatch=monkeypatch,
+            capsys=capsys,
+            stdin_bytes=b"1798452090|FILE|h|u|ok\n",
+        )
+        assert code_sp == EXIT_USAGE_ERROR
+
+
+def test_r1_auto_tln_tightened_and_pipe_in_description() -> None:
+    # Generic 5-column pipe-delimited logs MUST NOT auto-detect as TLN.
+    assert detect_macb_format(b"200|GET|/api/v1|192.0.2.1|ok\n") is None
+    assert detect_macb_format(b"1798452090|FILE|h|u|ok\nplain log line\n") is None
+    assert detect_macb_format(b"1798452090|FILE|h|u|msg|with|pipes\n") == "tln"
+
+    # Explicit TLN parsing preserves '|' inside description and still accepts negative epochs.
+    recs = parse_tln_bytes(b"1798452090|FILE|host.example|user|a|b|c\n", "pipe.tln")
+    assert len(recs) == 1
+    assert recs[0].normalized_message == "a|b|c"
+
+    with pytest.raises(MacbParseError, match="expected 5"):
+        parse_tln_bytes(b"1798452090|FILE|host.example|only_four\n", "short.tln")
+
+
+def test_r1_l2tcsv_quoted_multiline_free_text_and_strict_non_free_text() -> None:
+    header = ",".join(L2TCSV_COLUMNS)
+    row_ok = (
+        '12/28/2026,10:00:00,UTC,M...,FILE,OS:NTFS,Write,u,h,"s1\ns2",'
+        '"line1\nline2",2,/a,1,"note1\nnote2",f,"extra1\nextra2"'
+    )
+    recs = parse_l2tcsv_bytes(f"{header}\n{row_ok}\n".encode("utf-8"), "multi.csv")
+    assert len(recs) == 1
+    assert recs[0].normalized_message == "line1 line2"
+    assert recs[0].notes == "note1 note2"
+
+    # Non-free-text column (e.g. host) still rejects LF.
+    row_bad = (
+        '12/28/2026,10:00:00,UTC,M...,FILE,OS:NTFS,Write,u,"bad\nhost",'
+        "short,desc,2,/a,1,,f,"
+    )
+    with pytest.raises(MacbParseError, match="U\\+000A"):
+        parse_l2tcsv_bytes(f"{header}\n{row_bad}\n".encode("utf-8"), "bad_host.csv")
+
+
+def test_r1_csv_unicode_ws_and_newline_formula_neutralization() -> None:
+    for bad in ("\n=1+1", "\u00a0=1+1", "\u2003=1+1", "\u2002+cmd", "\r\n@SUM(A1)"):
+        assert sanitize_csv_cell(bad).startswith("'")
+
+
+def test_r1_report_only_skew_overflow_emits_none(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, out, err = _run_cli(
+        [
+            "timeline",
+            "-",
+            "--format",
+            "raw",
+            "--source-offset",
+            "stdin=-3600",
+        ],
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        stdin_bytes=b"0001-01-01T00:00:00Z edge event\n",
+    )
+    assert code == EXIT_OK, err
+    lines = [strict_json_loads(ln) for ln in out.splitlines()]
+    assert lines[0]["clock_skew"]["applied"] is False
+    assert lines[1]["raw_timestamp"] == "0001-01-01T00:00:00Z"
+    assert lines[1]["normalized_utc_timestamp"] == "0001-01-01T00:00:00Z"
+    assert lines[1]["adjusted_utc_timestamp"] is None

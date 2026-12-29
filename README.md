@@ -127,9 +127,9 @@ koality-ioc-timeline timeline logs/app.log \
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success (one or more IOC findings emitted — even if some input lines are tagged `unparsed` — or `validate` passed) |
-| `1` | Usage error (bad CLI args, invalid `--format`, invalid/incompatible `--pack`, missing/unmatched input, unsafe path traversal/UNC/null byte/junction escape, invalid `--ingested-at`, or schema/pack validation failure) |
-| `2` | No findings (inputs processed without crashing, zero IOCs extracted — even if some or all lines are `unparsed`; requested output files are still written) |
+| `0` | Success (`extract`: one or more IOC findings emitted, even with `unparsed` lines; `timeline`: one or more timeline events emitted; `validate` / `validate-pack`: valid) |
+| `1` | Usage or validation error (bad CLI args, invalid `--format`, invalid/incompatible `--pack`, missing/unmatched input, unsafe path/traversal/UNC/DOS device/trailing dot-or-space/junction escape, output collision, invalid `l2tcsv`/`tln` format or header/columns, invalid skew offset/anchor, overflow in `--apply-skew`, invalid `--ingested-at`, or schema/pack validation failure) |
+| `2` | Empty result (`extract`: zero IOCs extracted; `timeline`: zero events emitted; requested outputs are still written — JSONL metadata row / CSV header row for `timeline`) |
 
 Whenever one or more lines fall back to `source_format = "unparsed"`, the CLI prints a deterministic summary count to `stderr` (`warning: <N> of <M> line(s) unparsed`) while keeping `stdout` strictly UTF-8 LF JSON/JSONL. Unparsed lines are never dropped silently and still pass through IOC extraction.
 

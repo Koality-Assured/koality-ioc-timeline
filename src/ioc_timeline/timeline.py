@@ -25,7 +25,7 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _OFFSET_SECONDS_RE = re.compile(r"\A([+-]?)([0-9]+)(?:\.([0-9]{1,6}))?\Z")
 _NUMERIC_CSV_RE = re.compile(r"\A-?[0-9]+(?:\.[0-9]+)?\Z")
-_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n")
 _RFC3339_UTC_PARSE_RE = re.compile(
     r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
     r"(?:\.([0-9]{1,9}))?Z\Z"
@@ -237,17 +237,21 @@ def _format_utc_datetime(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _apply_offset_utc(utc_ts: str, offset_us: int) -> str:
+def _apply_offset_utc(
+    utc_ts: str, offset_us: int, *, strict: bool = True
+) -> str | None:
     if offset_us == 0:
         return utc_ts
     dt = _rfc3339_utc_to_datetime(utc_ts)
     try:
         adjusted = dt + timedelta(microseconds=offset_us)
     except OverflowError as exc:
-        raise TimelineError(
-            f"Applying clock-skew offset {format_offset_seconds(offset_us)}s to "
-            f"{utc_ts!r} overflows UTC datetime range"
-        ) from exc
+        if strict:
+            raise TimelineError(
+                f"Applying clock-skew offset {format_offset_seconds(offset_us)}s to "
+                f"{utc_ts!r} overflows UTC datetime range"
+            ) from exc
+        return None
     return _format_utc_datetime(adjusted)
 
 
@@ -399,7 +403,9 @@ def event_from_log_record(
 ) -> TimelineEvent:
     """Convert a canonical ``LogRecord`` into a ``TimelineEvent``."""
     adjusted_utc = (
-        _apply_offset_utc(record.normalized_utc_timestamp, skew.offset_us)
+        _apply_offset_utc(
+            record.normalized_utc_timestamp, skew.offset_us, strict=apply_skew
+        )
         if record.normalized_utc_timestamp is not None
         else None
     )
@@ -435,7 +441,9 @@ def event_from_macb_record(
 ) -> TimelineEvent:
     """Convert a parsed plaso ``MacbRecord`` into a ``TimelineEvent``."""
     adjusted_utc = (
-        _apply_offset_utc(record.normalized_utc_timestamp, skew.offset_us)
+        _apply_offset_utc(
+            record.normalized_utc_timestamp, skew.offset_us, strict=apply_skew
+        )
         if record.normalized_utc_timestamp is not None
         else None
     )
@@ -545,10 +553,10 @@ def serialize_timeline_jsonl(
 def sanitize_csv_cell(value: str, *, numeric: bool = False) -> str:
     """Neutralize spreadsheet formula injection while preserving valid numeric cells.
 
-    Prefixes cells whose first character (or first non-space character) is one of
-    ``=``, ``+``, ``-``, ``@``, ``\\t``, or ``\\r`` with a leading single quote ``'``.
-    Strictly validated numeric cells (e.g. ``-300``, ``12.5``) are left intact so
-    offsets and counts round-trip cleanly.
+    Prefixes cells whose first character (or first non-whitespace character, including
+    NBSP/Unicode spaces) is one of ``=``, ``+``, ``-``, ``@``, ``\\t``, ``\\r``, or
+    ``\\n`` with a leading single quote ``'``. Strictly validated numeric cells (e.g.
+    ``-300``, ``12.5``) are left intact so offsets and counts round-trip cleanly.
     """
     if not value:
         return value
@@ -556,7 +564,7 @@ def sanitize_csv_cell(value: str, *, numeric: bool = False) -> str:
         return value
     if value[0] in _FORMULA_TRIGGERS:
         return "'" + value
-    stripped_leading = value.lstrip(" ")
+    stripped_leading = value.lstrip()
     if stripped_leading and stripped_leading[0] in _FORMULA_TRIGGERS:
         return "'" + value
     return value

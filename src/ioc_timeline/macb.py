@@ -31,6 +31,10 @@ TLN_COLUMN_COUNT = 5
 MAX_CSV_FIELD_SIZE = 65_536  # 64 KiB
 MAX_CSV_ROWS = 1_000_000
 MAX_EPOCH_DIGITS = 19
+# Plausible Unix epoch bounds for auto-detection only: [1990-01-01Z, 2100-01-01Z).
+_AUTO_TLN_MIN_EPOCH = 631_152_000
+_AUTO_TLN_MAX_EPOCH = 4_102_444_800
+_AUTO_TLN_SAMPLE_LINES = 200
 
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _L2TCSV_HEADER_LINE = ",".join(L2TCSV_COLUMNS)
@@ -76,11 +80,14 @@ def validate_safe_text(
     *,
     label: str,
     allow_tab: bool = False,
+    allow_newline: bool = False,
 ) -> None:
     """Reject Unicode Cc/Cf/Cs and U+2028/U+2029 before any stripping."""
     for ch in text:
         code = ord(ch)
         if allow_tab and code == 0x09:
+            continue
+        if allow_newline and code == 0x0A:
             continue
         if code in (0x2028, 0x2029):
             raise MacbParseError(
@@ -357,8 +364,28 @@ def _parse_bounded_csv_rows(
     return rows
 
 
+def _is_plausible_auto_tln_line(line: str) -> bool:
+    """Return True if ``line`` looks like a 5-column TLN row with a plausible epoch."""
+    parts = line.split("|", 4)
+    if len(parts) != TLN_COLUMN_COUNT:
+        return False
+    epoch_token = parts[0]
+    if epoch_token.startswith("-") or not _TLN_EPOCH_RE.match(epoch_token):
+        return False
+    if len(epoch_token) not in (9, 10):
+        return False
+    epoch_val = int(epoch_token)
+    return _AUTO_TLN_MIN_EPOCH <= epoch_val < _AUTO_TLN_MAX_EPOCH
+
+
 def detect_macb_format(data: bytes) -> str | None:
-    """Detect whether raw bytes represent plaso ``l2tcsv`` or ``tln``, else ``None``."""
+    """Detect whether raw bytes represent plaso ``l2tcsv`` or ``tln``, else ``None``.
+
+    For ``tln`` auto-detection, requires plausible Unix epoch bounds (1990–2100 UTC)
+    and verifies sampled non-empty lines match the 5-column TLN shape so generic
+    pipe-delimited logs (e.g. ``200|GET|/api|192.0.2.1|ok``) are not misclassified.
+    Explicit ``--tln`` parsing accepts the full UTC datetime range including negative epochs.
+    """
     if not data or b"\x00" in data:
         return None
     first_line_bytes = data.split(b"\n", 1)[0]
@@ -372,15 +399,25 @@ def detect_macb_format(data: bytes) -> str | None:
         return None
     if first_line == _L2TCSV_HEADER_LINE:
         return "l2tcsv"
-    parts = first_line.split("|")
-    if len(parts) == TLN_COLUMN_COUNT:
-        epoch_token = parts[0]
-        if (
-            _TLN_EPOCH_RE.match(epoch_token)
-            and len(epoch_token.lstrip("-")) <= MAX_EPOCH_DIGITS
-        ):
-            return "tln"
-    return None
+    if not _is_plausible_auto_tln_line(first_line):
+        return None
+
+    sampled = 0
+    for raw_line_bytes in data.splitlines():
+        if not raw_line_bytes:
+            continue
+        if b"\r" in raw_line_bytes:
+            return None
+        try:
+            line = raw_line_bytes.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if not _is_plausible_auto_tln_line(line):
+            return None
+        sampled += 1
+        if sampled >= _AUTO_TLN_SAMPLE_LINES:
+            break
+    return "tln" if sampled > 0 else None
 
 
 def parse_l2tcsv_bytes(
@@ -428,12 +465,13 @@ def parse_l2tcsv_bytes(
     for line_number, byte_offset, fields in data_rows:
         row_map = dict(zip(L2TCSV_COLUMNS, fields))
         for col_name, col_val in row_map.items():
-            # Allow horizontal tab only inside descriptive free-text columns.
-            allow_tab = col_name in ("short", "desc", "notes", "extra")
+            # Allow horizontal tab and quoted LF only inside descriptive free-text columns.
+            allow_free_text = col_name in ("short", "desc", "notes", "extra")
             validate_safe_text(
                 col_val,
                 label=f"{source_path}:{line_number} column {col_name!r}",
-                allow_tab=allow_tab,
+                allow_tab=allow_free_text,
+                allow_newline=allow_free_text,
             )
 
         macb_val = row_map["MACB"]
@@ -471,7 +509,7 @@ def parse_l2tcsv_bytes(
                 inode=row_map["inode"] or None,
                 plaso_source=row_map["source"] or None,
                 plaso_sourcetype=row_map["sourcetype"] or None,
-                notes=row_map["notes"] or None,
+                notes=_collapse_ws(row_map["notes"]) if row_map["notes"] else None,
             )
         )
     return records
@@ -510,7 +548,8 @@ def parse_tln_bytes(
                 f"{source_path}:{line_number}: unexpected empty TLN row"
             )
 
-        fields = line.split("|")
+        # Split into at most 5 fields so descriptions containing '|' remain intact.
+        fields = line.split("|", 4)
         if len(fields) != TLN_COLUMN_COUNT:
             raise MacbParseError(
                 f"{source_path}:{line_number}: expected {TLN_COLUMN_COUNT} "

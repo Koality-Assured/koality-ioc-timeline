@@ -24,11 +24,20 @@ _DRIVE_ABS_PREFIX_RE = re.compile(r"\A[A-Za-z]:[\\/]")
 _RESERVED_DOS_NAMES = frozenset(
     {
         "CON",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
         "PRN",
         "AUX",
         "NUL",
         *(f"COM{i}" for i in range(1, 10)),
         *(f"LPT{i}" for i in range(1, 10)),
+        "COM\u00b9",
+        "COM\u00b2",
+        "COM\u00b3",
+        "LPT\u00b9",
+        "LPT\u00b2",
+        "LPT\u00b3",
     }
 )
 
@@ -77,7 +86,7 @@ def _reject_reserved_dos_names(raw: str, label: str) -> None:
 
 
 def _reject_windows_quirks(raw: str, label: str) -> None:
-    """Reject Windows drive-relative, rooted-without-drive, and NTFS ADS paths."""
+    """Reject Windows drive-relative, rooted-without-drive, ADS, and trailing dot/space segments."""
     if _DRIVE_RELATIVE_RE.match(raw):
         raise UnsafePathError(f"{label} must not be drive-relative: {raw!r}")
     if os.name == "nt":
@@ -90,6 +99,13 @@ def _reject_windows_quirks(raw: str, label: str) -> None:
             raise UnsafePathError(
                 f"{label} must not contain NTFS alternate data stream colon: {raw!r}"
             )
+        for segment in remainder.replace("\\", "/").split("/"):
+            if not segment or segment in (".", ".."):
+                continue
+            if segment.endswith((" ", ".")):
+                raise UnsafePathError(
+                    f"{label} must not contain segment with trailing space or dot on Windows: {segment!r}"
+                )
     _reject_reserved_dos_names(raw, label)
 
 
@@ -495,10 +511,26 @@ def safe_read_bytes(
         os.close(fd)
 
 
+def _normalize_windows_segments(path_str: str) -> str:
+    """Strip Windows-ignored trailing dots/spaces per segment for collision defense-in-depth."""
+    if os.name != "nt":
+        return path_str
+    prefix = ""
+    rest = path_str
+    if _DRIVE_ABS_PREFIX_RE.match(path_str):
+        prefix = path_str[:3]
+        rest = path_str[3:]
+    segments = [
+        seg if seg in ("", ".", "..") else seg.rstrip(" .")
+        for seg in rest.replace("/", "\\").split("\\")
+    ]
+    return prefix + "\\".join(segments)
+
+
 def _same_file_target(a: Path, b: Path) -> bool:
     """Return True if two paths refer to the same file via realpath or samestat."""
-    norm_a = os.path.normcase(os.path.realpath(str(a)))
-    norm_b = os.path.normcase(os.path.realpath(str(b)))
+    norm_a = _normalize_windows_segments(os.path.normcase(os.path.realpath(str(a))))
+    norm_b = _normalize_windows_segments(os.path.normcase(os.path.realpath(str(b))))
     if norm_a == norm_b:
         return True
     try:
