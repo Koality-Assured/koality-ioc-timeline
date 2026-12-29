@@ -4,16 +4,84 @@
     "version": "0.1.0"
   },
   "envelope_version": "0",
+  "ext_ioc_pack_engine_compat": ">=0.1.0,<0.2.0",
+  "ext_ioc_pack_id": "default-ioc-v1",
+  "ext_ioc_pack_schema_version": "1",
+  "ext_ioc_pack_sha256": "8970d7ae9e8b8249baa9d856de549a8ae197421408a69f0b85524cd97e9f915a",
+  "ext_ioc_pack_version": "1.0.0",
   "findings": [
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "79d9038e3fe6da8cca5ec83da8be66a8ad87c1954a47aa63481c41eb1d65cd4b",
+      "ext_ioc_byte_offset": 131,
+      "ext_ioc_context": "-12-28T10:15:31.250-05:00 ipv6=[2001:0db8:0000:0000:0000:0000:0000:0001]:8443 mapped=::ffff:203.0.113.7",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 95,
+      "ext_ioc_type": "ipv6",
+      "ext_ioc_value": "2001:db8::1",
+      "finding_id": "3008677a4c03b774f38b45b72a87ab9b66119a3031a19d56cd322c9e5b909eec",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 37,
+        "start_line": 2
+      },
+      "message": "Extracted ipv6: 2001:db8::1",
+      "rule_id": "ioc.ipv6",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z",
+        "scan_time": "2026-12-28T15:15:31.25Z"
+      }
+    },
+    {
+      "confidence": "medium",
+      "envelope_version": "0",
+      "evidence_hash": "573e88a5939219a3376360733de7835c0d6fe9eedd6192c5af84104f65f54966",
+      "ext_ioc_byte_offset": 625,
+      "ext_ioc_context": "0:11:22:33:44:55 note=café host=alerts.example.org.",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 419,
+      "ext_ioc_type": "domain",
+      "ext_ioc_value": "alerts.example.org",
+      "finding_id": "341aa7250dc2d759256402867877eb819050599335de6f70af6cdc6a4b67ef0f",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 206,
+        "start_line": 4
+      },
+      "message": "Extracted domain: alerts.example.org",
+      "rule_id": "ioc.domain",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
     {
       "confidence": "high",
       "envelope_version": "0",
       "evidence_hash": "68c62038418a4d9d30cbdcdebeb6d5a2c33a3ee9af3bb9e93ea40e269197e1b7",
       "ext_ioc_byte_offset": 354,
+      "ext_ioc_context": "3255BFEF95601890AFD80709 sha256=E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+      "ext_ioc_dedup_count": 1,
       "ext_ioc_line_byte_offset": 239,
       "ext_ioc_type": "sha256",
       "ext_ioc_value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "finding_id": "1bf63e1f336c298b406ea7a508ee39a21b2d9d60aaeb9f57bcdf5b294e18ac22",
+      "finding_id": "6ae1933852689b370f6079e67e973e22c2cd1911dda01d6fd9e145b712268338",
       "location": {
         "path": "tests/fixtures/synthetic.log",
         "start_column": 116,
@@ -21,7 +89,7 @@
       },
       "message": "Extracted sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "rule_id": "ioc.sha256",
-      "rule_version": "0.1.0",
+      "rule_version": "1.0.0",
       "scanner": {
         "dialect_version": "0",
         "name": "koality-ioc-timeline",
@@ -38,10 +106,12 @@
       "envelope_version": "0",
       "evidence_hash": "e9eff793954f00e72f2163c51fdaa48f47a03ea2088afa86e02bec096c29f3ef",
       "ext_ioc_byte_offset": 40,
+      "ext_ioc_context": "28T10:15:30Z src=192.0.2.10 dst=198.51.100.25:443 host=Beacon.Example.COM act",
+      "ext_ioc_dedup_count": 1,
       "ext_ioc_line_byte_offset": 0,
       "ext_ioc_type": "ipv4",
       "ext_ioc_value": "198.51.100.25",
-      "finding_id": "2f262515cf4b3c7c76eafb3f0da41a6ef22c17404b6fddb2be2f180e59446856",
+      "finding_id": "97e1a46425cf8280f9b3e468772bf93956662c88fea16121b09cec945aafc858",
       "location": {
         "path": "tests/fixtures/synthetic.log",
         "start_column": 41,
@@ -49,207 +119,7 @@
       },
       "message": "Extracted ipv4: 198.51.100.25",
       "rule_id": "ioc.ipv4",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z",
-        "scan_time": "2026-12-28T10:15:30Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "68c62038418a4d9d30cbdcdebeb6d5a2c33a3ee9af3bb9e93ea40e269197e1b7",
-      "ext_ioc_byte_offset": 268,
-      "ext_ioc_line_byte_offset": 239,
-      "ext_ioc_type": "md5",
-      "ext_ioc_value": "d41d8cd98f00b204e9800998ecf8427e",
-      "finding_id": "35bf7380d5f22a6af9128afaa934be0f5b8f6368eee369a2d0f94e2bf1864a11",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 30,
-        "start_line": 3
-      },
-      "message": "Extracted md5: d41d8cd98f00b204e9800998ecf8427e",
-      "rule_id": "ioc.md5",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "medium",
-      "envelope_version": "0",
-      "evidence_hash": "e9eff793954f00e72f2163c51fdaa48f47a03ea2088afa86e02bec096c29f3ef",
-      "ext_ioc_byte_offset": 63,
-      "ext_ioc_line_byte_offset": 0,
-      "ext_ioc_type": "domain",
-      "ext_ioc_value": "beacon.example.com",
-      "finding_id": "503c98572a7e873e4432520f6e9c03003d37a91da4284ef7ae98c6c55c641b99",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 64,
-        "start_line": 1
-      },
-      "message": "Extracted domain: beacon.example.com",
-      "rule_id": "ioc.domain",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z",
-        "scan_time": "2026-12-28T10:15:30Z"
-      }
-    },
-    {
-      "confidence": "medium",
-      "envelope_version": "0",
-      "evidence_hash": "573e88a5939219a3376360733de7835c0d6fe9eedd6192c5af84104f65f54966",
-      "ext_ioc_byte_offset": 625,
-      "ext_ioc_line_byte_offset": 419,
-      "ext_ioc_type": "domain",
-      "ext_ioc_value": "alerts.example.org",
-      "finding_id": "581a9b5472a7531023339e84927e14c696abd2741ef18d833d7505b63a879421",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 206,
-        "start_line": 4
-      },
-      "message": "Extracted domain: alerts.example.org",
-      "rule_id": "ioc.domain",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "68c62038418a4d9d30cbdcdebeb6d5a2c33a3ee9af3bb9e93ea40e269197e1b7",
-      "ext_ioc_byte_offset": 306,
-      "ext_ioc_line_byte_offset": 239,
-      "ext_ioc_type": "sha1",
-      "ext_ioc_value": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "finding_id": "6db31479e987f9a39b2d5aa3d7ef2e7daec90e5cbf382a8759889ab4f20a3dd2",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 68,
-        "start_line": 3
-      },
-      "message": "Extracted sha1: da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "rule_id": "ioc.sha1",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "79d9038e3fe6da8cca5ec83da8be66a8ad87c1954a47aa63481c41eb1d65cd4b",
-      "ext_ioc_byte_offset": 131,
-      "ext_ioc_line_byte_offset": 95,
-      "ext_ioc_type": "ipv6",
-      "ext_ioc_value": "2001:db8::1",
-      "finding_id": "7bb0e5ce4cc82a766c074f6cb431f933059b2fb45244c5eb4cec029e4433fc30",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 37,
-        "start_line": 2
-      },
-      "message": "Extracted ipv6: 2001:db8::1",
-      "rule_id": "ioc.ipv6",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z",
-        "scan_time": "2026-12-28T15:15:31.25Z"
-      }
-    },
-    {
-      "confidence": "medium",
-      "envelope_version": "0",
-      "evidence_hash": "79d9038e3fe6da8cca5ec83da8be66a8ad87c1954a47aa63481c41eb1d65cd4b",
-      "ext_ioc_byte_offset": 215,
-      "ext_ioc_line_byte_offset": 95,
-      "ext_ioc_type": "domain",
-      "ext_ioc_value": "c2-node.sub.example",
-      "finding_id": "989f261c4d38edba85af57e74911029204c35dc1fa5cd27ea715ca9121a3a6b6",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 121,
-        "start_line": 2
-      },
-      "message": "Extracted domain: c2-node.sub.example",
-      "rule_id": "ioc.domain",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-ioc-timeline",
-        "output_dialect": "log-ioc-raw",
-        "version": "0.1.0"
-      },
-      "severity": "info",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z",
-        "scan_time": "2026-12-28T15:15:31.25Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "e9eff793954f00e72f2163c51fdaa48f47a03ea2088afa86e02bec096c29f3ef",
-      "ext_ioc_byte_offset": 25,
-      "ext_ioc_line_byte_offset": 0,
-      "ext_ioc_type": "ipv4",
-      "ext_ioc_value": "192.0.2.10",
-      "finding_id": "d8ee964064057a53ad93a4563d88466aa83f2a3cce6d3aa325d81d35005f07a3",
-      "location": {
-        "path": "tests/fixtures/synthetic.log",
-        "start_column": 26,
-        "start_line": 1
-      },
-      "message": "Extracted ipv4: 192.0.2.10",
-      "rule_id": "ioc.ipv4",
-      "rule_version": "0.1.0",
+      "rule_version": "1.0.0",
       "scanner": {
         "dialect_version": "0",
         "name": "koality-ioc-timeline",
@@ -267,10 +137,12 @@
       "envelope_version": "0",
       "evidence_hash": "79d9038e3fe6da8cca5ec83da8be66a8ad87c1954a47aa63481c41eb1d65cd4b",
       "ext_ioc_byte_offset": 184,
+      "ext_ioc_context": "000:0000:0000:0001]:8443 mapped=::ffff:203.0.113.7 url=https://c2-node.sub.example",
+      "ext_ioc_dedup_count": 1,
       "ext_ioc_line_byte_offset": 95,
       "ext_ioc_type": "ipv6",
       "ext_ioc_value": "::ffff:203.0.113.7",
-      "finding_id": "dcea4a305613de4b02735f312cae4d8744cfe9ed511f14bc578dec61963cb17b",
+      "finding_id": "a89ae5bddc5ea56a7ccec703b2073949bda6bae7e071078bf728cb27ed28bcc4",
       "location": {
         "path": "tests/fixtures/synthetic.log",
         "start_column": 90,
@@ -278,7 +150,7 @@
       },
       "message": "Extracted ipv6: ::ffff:203.0.113.7",
       "rule_id": "ioc.ipv6",
-      "rule_version": "0.1.0",
+      "rule_version": "1.0.0",
       "scanner": {
         "dialect_version": "0",
         "name": "koality-ioc-timeline",
@@ -290,10 +162,163 @@
         "ingested_at": "1970-01-01T00:00:00Z",
         "scan_time": "2026-12-28T15:15:31.25Z"
       }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "68c62038418a4d9d30cbdcdebeb6d5a2c33a3ee9af3bb9e93ea40e269197e1b7",
+      "ext_ioc_byte_offset": 306,
+      "ext_ioc_context": "D98F00B204E9800998ECF8427E sha1=DA39A3EE5E6B4B0D3255BFEF95601890AFD80709 sha256=E3B0C44298FC1C149AFBF4C8",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 239,
+      "ext_ioc_type": "sha1",
+      "ext_ioc_value": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "finding_id": "af0e533d882d5ab3996eeed083933f9f1f8e3443524491e62d0258517d093644",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 68,
+        "start_line": 3
+      },
+      "message": "Extracted sha1: da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "rule_id": "ioc.sha1",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "68c62038418a4d9d30cbdcdebeb6d5a2c33a3ee9af3bb9e93ea40e269197e1b7",
+      "ext_ioc_byte_offset": 268,
+      "ext_ioc_context": "2026-12-28 10:16:00 hash_md5=D41D8CD98F00B204E9800998ECF8427E sha1=DA39A3EE5E6B4B0D3255BFEF95",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 239,
+      "ext_ioc_type": "md5",
+      "ext_ioc_value": "d41d8cd98f00b204e9800998ecf8427e",
+      "finding_id": "e1bcc2c416b38f2efdd73b5faa2d3c7ceff2642ceabfe08cde26b13d562c66f9",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 30,
+        "start_line": 3
+      },
+      "message": "Extracted md5: d41d8cd98f00b204e9800998ecf8427e",
+      "rule_id": "ioc.md5",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "medium",
+      "envelope_version": "0",
+      "evidence_hash": "79d9038e3fe6da8cca5ec83da8be66a8ad87c1954a47aa63481c41eb1d65cd4b",
+      "ext_ioc_byte_offset": 207,
+      "ext_ioc_context": "3 mapped=::ffff:203.0.113.7 url=https://c2-node.sub.example/api",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 95,
+      "ext_ioc_type": "url",
+      "ext_ioc_value": "https://c2-node.sub.example/api",
+      "finding_id": "ea78326be4e7763c140750e1b53ecaa63e80d07e61c76b54b1a2ad9776403a1b",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 113,
+        "start_line": 2
+      },
+      "message": "Extracted url: https://c2-node.sub.example/api",
+      "rule_id": "ioc.url",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z",
+        "scan_time": "2026-12-28T15:15:31.25Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "e9eff793954f00e72f2163c51fdaa48f47a03ea2088afa86e02bec096c29f3ef",
+      "ext_ioc_byte_offset": 25,
+      "ext_ioc_context": "2026-12-28T10:15:30Z src=192.0.2.10 dst=198.51.100.25:443 host=Beac",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 0,
+      "ext_ioc_type": "ipv4",
+      "ext_ioc_value": "192.0.2.10",
+      "finding_id": "f09dbd41f10beb114bd6b3defc8ff94f982ab5548bc9fd0b4e67312b9c1cb4ba",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 26,
+        "start_line": 1
+      },
+      "message": "Extracted ipv4: 192.0.2.10",
+      "rule_id": "ioc.ipv4",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z",
+        "scan_time": "2026-12-28T10:15:30Z"
+      }
+    },
+    {
+      "confidence": "medium",
+      "envelope_version": "0",
+      "evidence_hash": "e9eff793954f00e72f2163c51fdaa48f47a03ea2088afa86e02bec096c29f3ef",
+      "ext_ioc_byte_offset": 63,
+      "ext_ioc_context": "2.10 dst=198.51.100.25:443 host=Beacon.Example.COM action=allow",
+      "ext_ioc_dedup_count": 1,
+      "ext_ioc_line_byte_offset": 0,
+      "ext_ioc_type": "domain",
+      "ext_ioc_value": "beacon.example.com",
+      "finding_id": "f964b7b97a8dcb3ccc94a97ba37d693d4678477595fc0727b1db11109f4db083",
+      "location": {
+        "path": "tests/fixtures/synthetic.log",
+        "start_column": 64,
+        "start_line": 1
+      },
+      "message": "Extracted domain: beacon.example.com",
+      "rule_id": "ioc.domain",
+      "rule_version": "1.0.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-ioc-timeline",
+        "output_dialect": "log-ioc-raw",
+        "version": "0.1.0"
+      },
+      "severity": "info",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z",
+        "scan_time": "2026-12-28T10:15:30Z"
+      }
     }
   ],
   "pack": {
-    "name": "core-ioc-v0",
-    "version": "0.1.0"
+    "name": "default-ioc-v1",
+    "version": "1.0.0"
   }
 }

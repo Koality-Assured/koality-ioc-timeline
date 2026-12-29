@@ -1,0 +1,28 @@
+schema_version = "1"
+id = "default-ioc-v1"
+version = "1.0.0"
+description = "Default deterministic IOC extraction rule pack (IPv4, IPv6, domain, MD5, SHA-1, SHA-256, URL, user-agent)."
+engine_compat = ">=0.1.0,<0.2.0"
+
+[enabled_types]
+ipv4 = true
+ipv6 = true
+domain = true
+md5 = true
+sha1 = true
+sha256 = true
+url = true
+user_agent = true
+
+[context]
+span_chars = 32
+
+[exclusions]
+values = []
+domains = []
+ips = []
+hashes = []
+urls = []
+url_prefixes = []
+user_agents = []
+user_agent_prefixes = []

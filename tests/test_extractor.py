@@ -42,6 +42,20 @@ def test_extracts_valid_ipv6_normalizes_and_avoids_double_report() -> None:
 def test_extracts_domains_and_rejects_versions_and_file_extensions() -> None:
     assert _extract("host=Beacon.Example.COM https://c2-node.sub.example/path") == [
         ("domain", "beacon.example.com"),
+        ("url", "https://c2-node.sub.example/path"),
+    ]
+    parsed = parse_stream_bytes(
+        b"host=Beacon.Example.COM https://c2-node.sub.example/path", "test.log"
+    )
+    line_no, record = parsed[0]
+    domain_only = [
+        (m.ioc_type, m.value)
+        for m in extract_iocs_from_record(
+            record, line_no, enabled_types=frozenset({"domain"})
+        )
+    ]
+    assert domain_only == [
+        ("domain", "beacon.example.com"),
         ("domain", "c2-node.sub.example"),
     ]
     assert _extract("see alerts.example.org.") == [("domain", "alerts.example.org")]

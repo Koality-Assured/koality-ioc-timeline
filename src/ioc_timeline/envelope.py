@@ -206,6 +206,7 @@ def build_finding(
     engine_name: str = ENGINE_NAME,
     engine_version: str = __version__,
     rule_version: str = PACK_VERSION,
+    dedup_count: int = 1,
 ) -> dict[str, Any]:
     """Convert an ``IOCMatch`` into a canonical Envelope v0 finding dict."""
     rule_id = f"ioc.{match.ioc_type}"
@@ -232,6 +233,8 @@ def build_finding(
         "envelope_version": ENVELOPE_VERSION,
         "evidence_hash": evidence_hash,
         "ext_ioc_byte_offset": match.byte_offset,
+        "ext_ioc_context": match.context,
+        "ext_ioc_dedup_count": dedup_count,
         "ext_ioc_line_byte_offset": match.record.byte_offset,
         "ext_ioc_type": match.ioc_type,
         "ext_ioc_value": match.value,
@@ -280,9 +283,12 @@ def build_envelope(
     engine_version: str = __version__,
     pack_name: str = PACK_NAME,
     pack_version: str = PACK_VERSION,
+    pack_schema_version: str | None = None,
+    pack_sha256: str | None = None,
+    pack_engine_compat: str | None = None,
 ) -> dict[str, Any]:
     """Assemble a top-level Koality Findings Envelope v0 dict."""
-    return {
+    envelope: dict[str, Any] = {
         "engine": {
             "name": engine_name,
             "version": engine_version,
@@ -294,6 +300,17 @@ def build_envelope(
             "version": pack_version,
         },
     }
+    if pack_name:
+        envelope["ext_ioc_pack_id"] = pack_name
+    if pack_version:
+        envelope["ext_ioc_pack_version"] = pack_version
+    if pack_schema_version is not None:
+        envelope["ext_ioc_pack_schema_version"] = pack_schema_version
+    if pack_sha256 is not None:
+        envelope["ext_ioc_pack_sha256"] = pack_sha256
+    if pack_engine_compat is not None:
+        envelope["ext_ioc_pack_engine_compat"] = pack_engine_compat
+    return envelope
 
 
 def _schema_path() -> Path:
