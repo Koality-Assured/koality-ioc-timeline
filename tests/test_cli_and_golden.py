@@ -132,6 +132,8 @@ def test_golden_files_match_exact_bytes(
         [
             "extract",
             "tests/fixtures/synthetic.log",
+            "--format",
+            "raw",
             "--records-out",
             str(rec),
             "--findings-out",
@@ -295,7 +297,11 @@ def test_glob_input_and_unmatched_glob(
     assert code == EXIT_OK, err
     envelope = strict_json_loads(env_out.read_text(encoding="utf-8"))
     assert validate_envelope(envelope) == []
-    assert len(envelope["findings"]) == 10
+    assert len(envelope["findings"]) == 18
+    assert {f["location"]["path"] for f in envelope["findings"]} == {
+        "tests/fixtures/synthetic.log",
+        "tests/fixtures/mixed_unparsed.log",
+    }
 
     code_none, _, _ = _run_cli(
         ["extract", "tests/fixtures/*.nonexistent"],

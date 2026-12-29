@@ -1,0 +1,4 @@
+ts=2026-12-28T10:15:30Z level=info msg="outbound beacon to beacon.example.com" src=192.0.2.10 debug
+time=2026-12-28T10:15:31.500-05:00 level=warn msg="quoted \"inner\" path=C:\\temp\\a src=198.51.100.25" host=alerts.example.org
+timestamp="2026-12-28 10:16:00" level=error message="hash check failed" sha1=DA39A3EE5E6B4B0D3255BFEF95601890AFD80709
+level=info dst=2001:db8::2 bare_flag

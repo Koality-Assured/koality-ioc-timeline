@@ -19,8 +19,9 @@ from ioc_timeline.envelope import (
     validate_envelope,
 )
 from ioc_timeline.extractor import extract_iocs_from_record
+from ioc_timeline.parsers import SUPPORTED_FORMATS, parse_stream_bytes_with_format
 from ioc_timeline.paths import UnsafePathError, expand_inputs, validate_output_path
-from ioc_timeline.records import LogRecord, parse_stream_bytes
+from ioc_timeline.records import LogRecord
 
 EXIT_OK = 0
 EXIT_USAGE_ERROR = 1
@@ -98,7 +99,11 @@ def _cmd_extract(args: argparse.Namespace) -> int:
                 print(f"error: failed to read {file_path}: {exc}", file=sys.stderr)
                 return EXIT_USAGE_ERROR
 
-        parsed = parse_stream_bytes(raw_bytes, source_path)
+        parsed = parse_stream_bytes_with_format(
+            raw_bytes,
+            source_path,
+            format_name=args.format,
+        )
         for line_number, record in parsed:
             all_records.append(record)
             for match in extract_iocs_from_record(record, line_number):
@@ -107,6 +112,13 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     all_records.sort(key=lambda r: (r.source_path, r.byte_offset))
     sorted_findings = sort_findings(all_findings)
     envelope = build_envelope(sorted_findings)
+
+    unparsed_count = sum(1 for rec in all_records if rec.source_format == "unparsed")
+    if unparsed_count > 0:
+        print(
+            f"warning: {unparsed_count} of {len(all_records)} line(s) unparsed",
+            file=sys.stderr,
+        )
 
     try:
         if records_out is not None:
@@ -188,6 +200,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--envelope-out",
         default=None,
         help="Write Envelope v0 JSON to path (or '-' for stdout). Default stdout if no output flag is set.",
+    )
+    extract_parser.add_argument(
+        "--format",
+        choices=SUPPORTED_FORMATS,
+        default="auto",
+        help="Input log format parser (default: auto).",
     )
     extract_parser.add_argument(
         "--ingested-at",

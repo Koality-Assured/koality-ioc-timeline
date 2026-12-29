@@ -20,11 +20,20 @@
 
 ---
 
-## Status: Slice 0 (Record Normalizer + Core IOC Extractor)
+## Status: Slices 0 & 2 (Core IOC Extractor + Multi-Format Parsers)
 
-This repository implements **Slice 0** of `koality-ioc-timeline`:
+This repository implements **Slice 0** and **Slice 2** of `koality-ioc-timeline`:
 
-- **Canonical `LogRecord` normalizer** (`--records-out`): parses stdin or file paths/globs byte-accurately into deterministic JSONL with `schema_version`, `raw_line`, `normalized_message`, `source_format`, `source_path`, `byte_offset`, `raw_timestamp`, `normalized_utc_timestamp`, and `precision`. Naive timestamps without a timezone are preserved in `raw_timestamp` without guessing UTC.
+- **Canonical `LogRecord` normalizer** (`--records-out`): parses stdin or file paths/globs byte-accurately into deterministic JSONL with `schema_version`, `raw_line`, `normalized_message`, `source_format`, `source_path`, `byte_offset`, `raw_timestamp`, `normalized_utc_timestamp`, and `precision`. Naive timestamps without a timezone and RFC 3164 timestamps without a year are preserved in `raw_timestamp` with `normalized_utc_timestamp: null`.
+- **Multi-format parser registry** (`--format {auto,raw,jsonl,logfmt,syslog,cef,leef}`, default `auto`):
+  - **JSON-lines (`jsonl`)** — strict RFC 8259 line parser rejecting `NaN`/`Infinity`, non-finite floats (`1e999`), duplicate object keys, lone UTF-16 surrogates, and excessive nesting depth (falls back to `unparsed` per bad line without crashing). Extracts timestamp (`timestamp`/`ts`/`time`/`@timestamp`) and message (`msg`/`message`, else canonical compact JSON).
+  - **logfmt (`logfmt`)** — linear key=value lexer supporting quoted strings with escapes, spaces inside quotes, and bare boolean flags. Extracts `ts`/`time`/`timestamp` and `msg`/`message`.
+  - **Syslog RFC 5424 (`syslog_rfc5424`)** — validates PRI (`0–191`), version `1`, RFC 3339 or `-` timestamp, and `STRUCTURED-DATA` (with escaped `\]`/`\"`), stripping optional UTF-8 BOM from messages.
+  - **Syslog RFC 3164 (`syslog_rfc3164`)** — validates PRI (`0–191`) and `Mmm dd hh:mm:ss` calendar dates (including space-padded single-digit days) without silently inventing a year (`normalized_utc_timestamp: null`, `precision: "second"`).
+  - **CEF (`cef`)** — best-effort `CEF:0|...` line mode with escaped pipe (`\|`) handling, optional timestamp/host prefix, and extension `key=value` parsing.
+  - **LEEF 1.0/2.0 (`leef`)** — best-effort line mode supporting tab-delimited LEEF 1.0 and custom/hex delimiters (`^`, `0x7C`, empty = tab) in LEEF 2.0.
+  - **Unparsed passthrough (`unparsed`)** — lines that do not match any parser (or fail the selected `--format`) pass through unchanged as raw records flagged `source_format = "unparsed"`, still run through IOC extraction, and emit a summary warning on stderr without dropping data.
+  - **Raw passthrough (`--format raw`)** — Slice 0 byte-accurate raw line mode (`source_format = "raw"`).
 - **Deterministic core IOC extractor**: strictly linear, non-backtracking token scanners for:
   - **IPv4** — strict decimal octets `0–255` (no leading zeros), validated with stdlib `ipaddress.IPv4Address`, rejecting versions like `v1.2.3.4` and overlong dotted numbers like `1.2.3.4.5`.
   - **IPv6** — validated and RFC 5952-normalized via stdlib `ipaddress.IPv6Address` (including bracketed `[addr]:port` and IPv4-mapped `::ffff:192.0.2.x` without double-reporting the embedded IPv4); rejects bare `::`, `HH:MM:SS` times, and MAC addresses.
@@ -36,7 +45,7 @@ This repository implements **Slice 0** of `koality-ioc-timeline`:
 - **Path safety**: rejects null bytes (raw and percent-decoded), `..` traversal segments, and UNC/network paths on inputs, source paths, and output paths.
 - **Zero network calls and zero LLM calls**.
 
-Capabilities planned for **Slices 1–7** (rule packs + URL/UA extraction, multi-format parsers, timeline merge + clock skew, pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
+Capabilities planned for **Slices 1 and 3–7** (rule packs + URL/UA extraction, timeline merge + clock skew, pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
 
 ## Install
 
@@ -64,6 +73,12 @@ koality-ioc-timeline extract logs/app.log \
   --findings-out out/findings.jsonl \
   --envelope-out out/envelope.json
 
+# Auto-detect JSON-lines/logfmt/syslog/CEF/LEEF fixtures (or force a format)
+koality-ioc-timeline extract tests/fixtures/sample.jsonl tests/fixtures/sample.logfmt \
+  --records-out out/records.jsonl \
+  --envelope-out out/envelope.json
+koality-ioc-timeline extract logs/app.log --format raw
+
 # Stamp an explicit RFC 3339 UTC ingestion timestamp
 koality-ioc-timeline extract logs/app.log --ingested-at 2026-12-28T12:00:00Z
 
@@ -77,9 +92,11 @@ koality-ioc-timeline validate out/envelope.json
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success (one or more IOC findings emitted, or `validate` passed) |
-| `1` | Usage error (bad CLI args, missing/unmatched input, unsafe path traversal/UNC/null byte, invalid `--ingested-at`, or schema validation failure) |
-| `2` | No findings (inputs parsed cleanly, zero IOCs extracted; requested output files are still written) |
+| `0` | Success (one or more IOC findings emitted — even if some input lines are tagged `unparsed` — or `validate` passed) |
+| `1` | Usage error (bad CLI args, invalid `--format`, missing/unmatched input, unsafe path traversal/UNC/null byte, invalid `--ingested-at`, or schema validation failure) |
+| `2` | No findings (inputs processed without crashing, zero IOCs extracted — even if some or all lines are `unparsed`; requested output files are still written) |
+
+Whenever one or more lines fall back to `source_format = "unparsed"`, the CLI prints a deterministic summary count to `stderr` (`warning: <N> of <M> line(s) unparsed`) while keeping `stdout` strictly UTF-8 LF JSON/JSONL. Unparsed lines are never dropped silently and still pass through IOC extraction.
 
 ## Output Contracts
 
@@ -90,7 +107,7 @@ koality-ioc-timeline validate out/envelope.json
 | `schema_version` | `"0"` | Record schema version constant. |
 | `raw_line` | string | Original decoded UTF-8 line without trailing `\r`/`\n`. |
 | `normalized_message` | string | Control chars stripped, whitespace runs collapsed to single spaces. |
-| `source_format` | string | `"raw"` in Slice 0 (auto-detection lands in Slice 2). |
+| `source_format` | string | Auto-detected tag: `"jsonl"`, `"logfmt"`, `"syslog_rfc5424"`, `"syslog_rfc3164"`, `"cef"`, `"leef"`, `"unparsed"`, or `"raw"` (when `--format raw`). |
 | `source_path` | string | Safe POSIX path (`"stdin"` for stdin). |
 | `byte_offset` | int | Exact byte offset from byte `0` of the input stream. |
 | `raw_timestamp` | string \| null | First valid ISO 8601 / RFC 3339 timestamp found on the line. |
@@ -132,7 +149,7 @@ pytest tests
 | --- | --- | --- |
 | Slice 0 | Canonical `LogRecord` JSONL, IPv4/IPv6/domain/MD5/SHA-1/SHA-256 extractor, Envelope v0 JSON + findings JSONL, `koality-ioc-timeline` CLI, golden tests | **Implemented** |
 | Slice 1 | Versioned TOML rule packs, URL and User-Agent extraction, capture context, dedup counts | Planned |
-| Slice 2 | Multi-format parsers (JSON-lines, logfmt, RFC 3164/5424 syslog, CEF/LEEF line-mode) | Planned |
+| Slice 2 | Multi-format parsers (JSON-lines, logfmt, RFC 3164/5424 syslog, CEF/LEEF line-mode, auto-detection, `unparsed` passthrough) | **Implemented** |
 | Slice 3 | Timeline merge with plaso `l2tcsv`/TLN CSV exports and clock-skew offset reporting | Planned |
 | Slice 4 | Pivot CSV output and versioned schemas for all four outputs | Planned |
 | Slice 5 | Offline pinned threat-feed snapshot matching | Planned |
