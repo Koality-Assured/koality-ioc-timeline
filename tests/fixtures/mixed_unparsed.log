@@ -1,0 +1,10 @@
+{"timestamp":"2026-12-28T10:15:30Z","src":"192.0.2.10","msg":"jsonl line"}
+ts=2026-12-28T10:15:31Z level=info msg="logfmt line" dst=198.51.100.25
+<134>1 2026-12-28T10:15:32Z fw01.example.com ids 100 - - rfc5424 line
+<134>Dec 28 10:15:33 fw02 app: rfc3164 line from 203.0.113.7
+CEF:0|Acme|IDS|1.0|10|Alert|5|dhost=alerts.example.org
+LEEF:2.0|Acme|EDR|2.0|20|^|src=2001:db8::1^msg=leef line
+{"bad": NaN, "note": "still has 192.0.2.99"}
+{"dup": 1, "dup": 2}
+plain unparseable garbage line with hash d41d8cd98f00b204e9800998ecf8427e
+level=warn msg="unclosed quote

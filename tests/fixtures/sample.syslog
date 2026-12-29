@@ -1,0 +1,4 @@
+<134>1 2026-12-28T10:15:30Z fw01.example.com ids 4123 EV01 [meta@32473 note="bracket \] and \"quote\"" src="192.0.2.10"] ﻿blocked beacon to beacon.example.com
+<165>1 - app01.example.net worker - - - sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+<134>Dec 28 10:16:00 fw01 sshd[1234]: Failed login from 198.51.100.25
+<34>Dec  5 09:05:01 edge01 proxy: denied 2001:db8::1 host alerts.example.org
