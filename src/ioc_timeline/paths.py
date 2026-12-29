@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import glob
+import os
+import stat
+import sys
 import urllib.parse
 from pathlib import Path
 from typing import Sequence
 
 STDIN_SOURCE = "stdin"
 _GLOB_CHARS = frozenset("*?[")
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+_MACOS_SYSTEM_ALIASES = frozenset({"/var", "/tmp", "/etc"})
 
 
 class UnsafePathError(ValueError):
-    """Raised when an input, source, or output path fails safety validation."""
+    """Raised when an input, source, pack, or output path fails safety validation."""
 
 
 def _reject_null_bytes(raw: str, label: str) -> None:
@@ -37,6 +42,55 @@ def _has_glob(raw: str) -> bool:
     return any(ch in raw for ch in _GLOB_CHARS)
 
 
+def _is_link_or_reparse_point(path: Path) -> bool:
+    """Return True if ``path`` is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
+
+
+def _assert_no_link_ancestors(
+    path: Path,
+    *,
+    label: str,
+    stop_at: Path | None = None,
+) -> None:
+    """Reject symlinks and NTFS junctions on ``path`` and its ancestor chain.
+
+    When ``stop_at`` is provided and ``path`` is lexically under it, only checks
+    components strictly below ``stop_at`` (plus ``path`` itself). Otherwise checks
+    every ancestor down to the filesystem root, skipping macOS system aliases
+    (``/var``, ``/tmp``, ``/etc``) when running on Darwin.
+    """
+    abs_path = Path(os.path.abspath(str(path)))
+    abs_stop = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    current = abs_path
+    while True:
+        if abs_stop is not None and current == abs_stop:
+            break
+        if current == current.parent:
+            break
+        if (
+            sys.platform == "darwin"
+            and str(current) in _MACOS_SYSTEM_ALIASES
+            and current != abs_path
+        ):
+            current = current.parent
+            continue
+        if _is_link_or_reparse_point(current):
+            raise UnsafePathError(
+                f"{label} traverses symlink or NTFS junction: {current!r}"
+            )
+        current = current.parent
+
+
 def _glob_anchor(pattern: str) -> Path:
     """Return the static parent directory prefix of an absolute glob pattern."""
     parts = Path(pattern).parts
@@ -51,7 +105,7 @@ def _glob_anchor(pattern: str) -> Path:
 
 
 def validate_output_path(raw: str, *, base_dir: Path | None = None) -> Path:
-    """Validate a CLI output file path against traversal, UNC, null-byte, and escape attacks."""
+    """Validate a CLI output file path against traversal, UNC, null-byte, and link attacks."""
     if not raw or not raw.strip():
         raise UnsafePathError("Output path must not be empty")
     _reject_null_bytes(raw, "Output path")
@@ -67,7 +121,41 @@ def validate_output_path(raw: str, *, base_dir: Path | None = None) -> Path:
             raise UnsafePathError(
                 f"Output path escapes base directory via symlink/junction: {raw!r}"
             )
+        _assert_no_link_ancestors(
+            candidate, label="Output path", stop_at=effective_base
+        )
+    else:
+        _assert_no_link_ancestors(candidate, label="Output path")
     return candidate
+
+
+def validate_pack_path(raw: str, *, base_dir: Path | None = None) -> Path:
+    """Validate a CLI rule-pack path against traversal, UNC, null-byte, and link attacks."""
+    if not raw or not raw.strip():
+        raise UnsafePathError("Pack path must not be empty")
+    _reject_null_bytes(raw, "Pack path")
+    if _is_unc_path(raw):
+        raise UnsafePathError(f"UNC/network pack paths are not allowed: {raw!r}")
+    if _has_parent_traversal(raw):
+        raise UnsafePathError(f"Pack path must not contain '..': {raw!r}")
+
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        effective_base = (base_dir if base_dir is not None else Path.cwd()).resolve()
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(effective_base):
+            raise UnsafePathError(
+                f"Pack path escapes base directory via symlink/junction: {raw!r}"
+            )
+        _assert_no_link_ancestors(candidate, label="Pack path", stop_at=effective_base)
+    else:
+        _assert_no_link_ancestors(candidate, label="Pack path")
+
+    if not candidate.exists():
+        raise FileNotFoundError(f"Pack path does not exist: {raw!r}")
+    if not candidate.is_file():
+        raise ValueError(f"Pack path is not a regular file: {raw!r}")
+    return candidate.resolve()
 
 
 def normalize_source_path(raw: str, *, base_dir: Path | None = None) -> str:
@@ -91,6 +179,10 @@ def normalize_source_path(raw: str, *, base_dir: Path | None = None) -> str:
         base_resolved = base_dir.resolve()
         resolved = candidate.resolve()
         if resolved.is_relative_to(base_resolved):
+            if not candidate.is_absolute():
+                _assert_no_link_ancestors(
+                    candidate, label="Source path", stop_at=base_resolved
+                )
             return resolved.relative_to(base_resolved).as_posix()
         if not candidate.is_absolute():
             raise UnsafePathError(
@@ -112,7 +204,7 @@ def expand_inputs(
 
     Returns a sorted list of ``(source_path, resolved_path_or_none_for_stdin)``.
     Enforces containment within the base directory (or static anchor for absolute globs)
-    so symlinks and Windows NTFS junctions cannot escape.
+    and rejects symlinks and Windows NTFS junctions on ancestor paths.
     """
     if not raw_inputs:
         raise ValueError("At least one input path, glob, or '-' is required")
@@ -149,6 +241,12 @@ def expand_inputs(
             for path in file_matches:
                 if not path.is_file():
                     raise FileNotFoundError(f"Input path is not a regular file: {path}")
+                if Path(raw).is_absolute():
+                    _assert_no_link_ancestors(path, label="Input path")
+                else:
+                    _assert_no_link_ancestors(
+                        path, label="Input path", stop_at=effective_base
+                    )
                 resolved = path.resolve()
                 if not resolved.is_relative_to(anchor):
                     raise UnsafePathError(
@@ -158,6 +256,12 @@ def expand_inputs(
                 seen_files[str(resolved)] = (source_path, resolved)
         else:
             path = Path(raw)
+            if not path.is_absolute():
+                _assert_no_link_ancestors(
+                    path, label="Input path", stop_at=effective_base
+                )
+            else:
+                _assert_no_link_ancestors(path, label="Input path")
             if not path.exists():
                 raise FileNotFoundError(f"Input path does not exist: {raw!r}")
             if not path.is_file():

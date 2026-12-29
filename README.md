@@ -20,9 +20,15 @@
 
 ---
 
-## Status: Slices 0 & 2 (Core IOC Extractor + Multi-Format Parsers)
+## Status: Slices 0, 1 & 2 (Core IOC Extractor + Rule Packs & URL/UA + Multi-Format Parsers)
 
-This repository implements **Slice 0** and **Slice 2** of `koality-ioc-timeline`:
+This repository implements **Slice 0**, **Slice 1**, and **Slice 2** of `koality-ioc-timeline`:
+
+- **Versioned TOML rule packs** (`--pack <path>`, default bundled [`rules/pack-v1/pack.toml`](rules/pack-v1/pack.toml)):
+  - Strictly validated TOML schema (`schema_version = "1"`, `id`, `version`, `engine_compat` SemVer range, `[enabled_types]`, `[context]`, `[exclusions]`) separate from engine code.
+  - Fails closed (exit code `1`) on incompatible `engine_compat`, unknown/missing keys, invalid TOML, excessive nesting depth (`> 16`), oversize files (`> 1 MiB`), invalid UTF-8, or symlink/NTFS junction ancestors.
+  - Records exact raw-file SHA-256 checksum and pack metadata in output Envelope v0 (`pack: {name, version}` and `ext_ioc_pack_*`).
+  - Standalone validation via `koality-ioc-timeline validate-pack <path>`.
 
 - **Canonical `LogRecord` normalizer** (`--records-out`): parses stdin or file paths/globs byte-accurately into deterministic JSONL with `schema_version`, `raw_line`, `normalized_message`, `source_format`, `source_path`, `byte_offset`, `raw_timestamp`, `normalized_utc_timestamp`, and `precision`. Naive timestamps without a timezone and RFC 3164 timestamps without a year are preserved in `raw_timestamp` with `normalized_utc_timestamp: null`.
 - **Multi-format parser registry** (`--format {auto,raw,jsonl,logfmt,syslog,cef,leef}`, default `auto`):
@@ -39,13 +45,16 @@ This repository implements **Slice 0** and **Slice 2** of `koality-ioc-timeline`
   - **IPv6** — validated and RFC 5952-normalized via stdlib `ipaddress.IPv6Address` (including bracketed `[addr]:port` and IPv4-mapped `::ffff:192.0.2.x` without double-reporting the embedded IPv4); rejects bare `::`, `HH:MM:SS` times, and MAC addresses.
   - **Domains** — bounded RFC-shaped ASCII labels (`1–63` chars, total `<= 253`), strictly alphabetic TLD (`2–24` chars) rejecting bare versions (`1.2.3`) and unambiguous non-domain file extensions (`.log`, `.json`, `.yaml`, `.txt`, `.csv`, etc.). Real gTLDs/ccTLDs (such as `.io`, `.app`, `.dev`, `.zip`, `.md`, `.py`, `.sh`) are intentionally preserved. Normalized lowercase.
   - **Hashes** — word-boundary anchored **MD5** (32 hex), **SHA-1** (40 hex), and **SHA-256** (64 hex), normalized lowercase.
+  - **URLs** — bounded linear-time `http://`, `https://`, and `ftp://` scanner validated via `urllib.parse.urlsplit` (IPv4, RFC 5952 IPv6 literals, valid domain labels, port range `1–65535`, max `2048` chars, trailing sentence punctuation/unbalanced delimiter trimming). Scheme and host are lowercased while path/query/fragment case is preserved.
+  - **User-Agents** — bounded linear-time extractor (`3–512` printable ASCII chars) for explicit keys/headers (`user_agent`, `user-agent`, `userAgent`, `http_user_agent`, `requestClientApplication`, `client_ua`, `request_user_agent`, `ua`), HTTP `User-Agent:` headers, and quoted Common/Combined Log Format agents. Product versions inside UA strings (e.g. `Chrome/120.0.0.0`) are never misclassified as IPv4.
+- **Capture context & dedup counts** — each finding carries bounded single-line surrounding text (`ext_ioc_context`, configured by `context.span_chars`) and per-IOC occurrence count across the run (`ext_ioc_dedup_count`), while preserving per-occurrence lineage and deterministic `finding_id`.
 - **Dual findings outputs**:
-  - **Koality Findings Envelope v0 JSON** (`--envelope-out`, or stdout by default), validated against the vendored frozen schema [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), carrying `ext_ioc_type`, `ext_ioc_value`, `ext_ioc_byte_offset`, and `ext_ioc_line_byte_offset`.
+  - **Koality Findings Envelope v0 JSON** (`--envelope-out`, or stdout by default), validated against the vendored frozen schema [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), carrying `ext_ioc_type`, `ext_ioc_value`, `ext_ioc_byte_offset`, `ext_ioc_line_byte_offset`, `ext_ioc_context`, `ext_ioc_dedup_count`, and top-level `ext_ioc_pack_*` metadata.
   - **Findings JSONL** (`--findings-out`): one deterministic canonical Envelope v0 finding dict per line.
-- **Path safety**: rejects null bytes (raw and percent-decoded), `..` traversal segments, and UNC/network paths on inputs, source paths, and output paths.
+- **Path safety**: rejects null bytes (raw and percent-decoded), `..` traversal segments, UNC/network paths, and symlink/NTFS junction ancestors on inputs, `--pack`, and output paths.
 - **Zero network calls and zero LLM calls**.
 
-Capabilities planned for **Slices 1 and 3–7** (rule packs + URL/UA extraction, timeline merge + clock skew, pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
+Capabilities planned for **Slices 3–7** (timeline merge + clock skew, pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
 
 ## Install
 
@@ -82,6 +91,10 @@ koality-ioc-timeline extract logs/app.log --format raw
 # Stamp an explicit RFC 3339 UTC ingestion timestamp
 koality-ioc-timeline extract logs/app.log --ingested-at 2026-12-28T12:00:00Z
 
+# Run with an explicit versioned TOML rule pack (or validate a pack standalone)
+koality-ioc-timeline extract logs/app.log --pack rules/pack-v1/pack.toml
+koality-ioc-timeline validate-pack rules/pack-v1/pack.toml
+
 # Validate an envelope JSON file against the frozen v0 schema
 koality-ioc-timeline validate out/envelope.json
 ```
@@ -93,7 +106,7 @@ koality-ioc-timeline validate out/envelope.json
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (one or more IOC findings emitted — even if some input lines are tagged `unparsed` — or `validate` passed) |
-| `1` | Usage error (bad CLI args, invalid `--format`, missing/unmatched input, unsafe path traversal/UNC/null byte, invalid `--ingested-at`, or schema validation failure) |
+| `1` | Usage error (bad CLI args, invalid `--format`, invalid/incompatible `--pack`, missing/unmatched input, unsafe path traversal/UNC/null byte/junction escape, invalid `--ingested-at`, or schema/pack validation failure) |
 | `2` | No findings (inputs processed without crashing, zero IOCs extracted — even if some or all lines are `unparsed`; requested output files are still written) |
 
 Whenever one or more lines fall back to `source_format = "unparsed"`, the CLI prints a deterministic summary count to `stderr` (`warning: <N> of <M> line(s) unparsed`) while keeping `stdout` strictly UTF-8 LF JSON/JSONL. Unparsed lines are never dropped silently and still pass through IOC extraction.
@@ -120,20 +133,29 @@ Records are sorted deterministically by `(source_path, byte_offset)`.
 
 Vendored schema: [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (provenance: `Koality-Assured/koality-findings-normalizer@fb3e585`).
 
-- `rule_id`: `ioc.<type>` (`ioc.ipv4`, `ioc.ipv6`, `ioc.domain`, `ioc.md5`, `ioc.sha1`, `ioc.sha256`).
-- `rule_version`: `"0.1.0"` (core pack version).
+- `rule_id`: `ioc.<type>` (`ioc.ipv4`, `ioc.ipv6`, `ioc.domain`, `ioc.md5`, `ioc.sha1`, `ioc.sha256`, `ioc.url`, `ioc.user_agent`).
+- `rule_version`: loaded rule pack `version` (default `"1.0.0"`).
+- `pack`: `{ "name": pack.id, "version": pack.version }`.
 - `severity`: `"info"` (raw extraction does not assert maliciousness; threat feed matching arrives in Slice 5).
-- `confidence`: `"high"` for validated IPs and hex hashes; `"medium"` for syntactic domain matches.
+- `confidence`: `"high"` for validated IPs and hex hashes; `"medium"` for syntactic domain, URL, and User-Agent matches.
 - `location`: `{ "path": source_path, "start_line": 1-based line, "start_column": 1-based char column }`.
 - `evidence_hash`: SHA-256 hex digest of `raw_line` (never the whole file).
 - `finding_id`: SHA-256 hex digest of canonical JSON over `(scanner.name, rule_id, rule_version, normalized location, evidence_hash)` — matching `koality-findings-normalizer` v0.
 - `timestamps.ingested_at`: `--ingested-at` normalized to UTC `Z`, else deterministic epoch sentinel `1970-01-01T00:00:00Z`.
 - `timestamps.scan_time`: omitted unless `normalized_utc_timestamp` is present on the source record.
-- Extension fields (`^ext_[a-z0-9]+_[a-z0-9_]+$`):
-  - `ext_ioc_type`: `"ipv4" | "ipv6" | "domain" | "md5" | "sha1" | "sha256"`
-  - `ext_ioc_value`: canonical lowercase normalized indicator value
+- Top-level extension fields:
+  - `ext_ioc_pack_id`: rule pack `id`
+  - `ext_ioc_pack_version`: rule pack `version`
+  - `ext_ioc_pack_schema_version`: rule pack schema version (`"1"`)
+  - `ext_ioc_pack_engine_compat`: declared SemVer engine compatibility range
+  - `ext_ioc_pack_sha256`: lowercase SHA-256 hex digest of the raw pack file bytes
+- Per-finding extension fields (`^ext_[a-z0-9]+_[a-z0-9_]+$`):
+  - `ext_ioc_type`: `"ipv4" | "ipv6" | "domain" | "md5" | "sha1" | "sha256" | "url" | "user_agent"`
+  - `ext_ioc_value`: canonical normalized indicator value (lowercase for IPs/domains/hashes, lowercase scheme+host for URLs, trimmed original case for User-Agents)
   - `ext_ioc_byte_offset`: exact byte offset of the indicator match in the source stream
   - `ext_ioc_line_byte_offset`: byte offset of the start of the source line
+  - `ext_ioc_context`: bounded single-line surrounding text span (`context.span_chars` before/after)
+  - `ext_ioc_dedup_count`: total occurrences of `(ext_ioc_type, ext_ioc_value)` across the run
 
 ## Development & Checks
 
@@ -148,7 +170,7 @@ pytest tests
 | Slice | Scope | Status |
 | --- | --- | --- |
 | Slice 0 | Canonical `LogRecord` JSONL, IPv4/IPv6/domain/MD5/SHA-1/SHA-256 extractor, Envelope v0 JSON + findings JSONL, `koality-ioc-timeline` CLI, golden tests | **Implemented** |
-| Slice 1 | Versioned TOML rule packs, URL and User-Agent extraction, capture context, dedup counts | Planned |
+| Slice 1 | Versioned TOML rule packs, URL and User-Agent extraction, capture context, dedup counts | **Implemented** |
 | Slice 2 | Multi-format parsers (JSON-lines, logfmt, RFC 3164/5424 syslog, CEF/LEEF line-mode, auto-detection, `unparsed` passthrough) | **Implemented** |
 | Slice 3 | Timeline merge with plaso `l2tcsv`/TLN CSV exports and clock-skew offset reporting | Planned |
 | Slice 4 | Pivot CSV output and versioned schemas for all four outputs | Planned |

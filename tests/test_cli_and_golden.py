@@ -101,6 +101,14 @@ def test_file_mode_golden_and_byte_identical_reruns(
         assert "ext_ioc_value" in finding
         assert isinstance(finding["ext_ioc_byte_offset"], int)
         assert isinstance(finding["ext_ioc_line_byte_offset"], int)
+        assert isinstance(finding["ext_ioc_context"], str)
+        assert finding["ext_ioc_dedup_count"] == 1
+
+    assert envelope["pack"] == {"name": "default-ioc-v1", "version": "1.0.0"}
+    assert envelope["ext_ioc_pack_id"] == "default-ioc-v1"
+    assert envelope["ext_ioc_pack_version"] == "1.0.0"
+    assert envelope["ext_ioc_pack_schema_version"] == "1"
+    assert len(envelope["ext_ioc_pack_sha256"]) == 64
 
     expected_types_values = sorted(
         (f["ext_ioc_type"], f["ext_ioc_value"]) for f in envelope["findings"]
@@ -108,7 +116,6 @@ def test_file_mode_golden_and_byte_identical_reruns(
     assert expected_types_values == [
         ("domain", "alerts.example.org"),
         ("domain", "beacon.example.com"),
-        ("domain", "c2-node.sub.example"),
         ("ipv4", "192.0.2.10"),
         ("ipv4", "198.51.100.25"),
         ("ipv6", "2001:db8::1"),
@@ -116,6 +123,7 @@ def test_file_mode_golden_and_byte_identical_reruns(
         ("md5", "d41d8cd98f00b204e9800998ecf8427e"),
         ("sha1", "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
         ("sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("url", "https://c2-node.sub.example/api"),
     ]
 
 
@@ -297,10 +305,11 @@ def test_glob_input_and_unmatched_glob(
     assert code == EXIT_OK, err
     envelope = strict_json_loads(env_out.read_text(encoding="utf-8"))
     assert validate_envelope(envelope) == []
-    assert len(envelope["findings"]) == 18
+    assert len(envelope["findings"]) == 36
     assert {f["location"]["path"] for f in envelope["findings"]} == {
         "tests/fixtures/synthetic.log",
         "tests/fixtures/mixed_unparsed.log",
+        "tests/fixtures/url_ua.log",
     }
 
     code_none, _, _ = _run_cli(

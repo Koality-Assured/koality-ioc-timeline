@@ -1,0 +1,8 @@
+2026-12-28T10:15:30Z src=192.0.2.10 url=https://C2-Node.Sub.Example/api/beacon?id=42#top user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+{"timestamp":"2026-12-28T10:15:31Z","src":"192.0.2.10","url":"https://c2-node.sub.example/api/beacon?id=42#top","user_agent":"curl/8.5.0","msg":"repeat url and ip"}
+2026-12-28T10:15:32Z ipv6_url=http://[2001:0db8:0000:0000:0000:0000:0000:0001]:8080/dl/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (see https://alerts.example.invalid/info).
+User-Agent: python-requests/2.32.3
+198.51.100.25 - - [28/Dec/2026:10:15:33 +0000] "GET /status HTTP/1.1" 200 128 "https://ref.example/" "CustomBot/1.0 (+https://bot.example.invalid/info)"
+CEF:0|Acme|Proxy|1.0|100|Request|3|requestClientApplication="curl/8.5.0" request=ftp://files.example.org/pub/a.bin
+bad_urls=http:// https:///nohost https://999.1.2.3/bad https://-bad.example/x https://ok.example:99999/x nothttps://ok.example/x
+agent=tool v1.2.3 user_agent="-" user_agent="null" ua="plain text"

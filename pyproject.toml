@@ -39,11 +39,13 @@ packages = ["src/ioc_timeline"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "schemas/findings-envelope-v0.schema.json" = "ioc_timeline/schemas/findings-envelope-v0.schema.json"
+"rules/pack-v1/pack.toml" = "ioc_timeline/rules/pack-v1/pack.toml"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/src",
     "/schemas",
+    "/rules",
     "/tests",
     "/README.md",
     "/LICENSE",

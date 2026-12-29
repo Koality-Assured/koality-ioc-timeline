@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -11,6 +12,7 @@ from ioc_timeline import DEFAULT_INGESTED_AT, __version__
 from ioc_timeline.envelope import (
     build_envelope,
     build_finding,
+    canonical_json,
     normalize_rfc3339_utc,
     serialize_envelope,
     serialize_jsonl,
@@ -18,7 +20,8 @@ from ioc_timeline.envelope import (
     strict_json_loads,
     validate_envelope,
 )
-from ioc_timeline.extractor import extract_iocs_from_record
+from ioc_timeline.extractor import IOCMatch, extract_iocs_from_record
+from ioc_timeline.pack import RulePackError, load_default_rule_pack, load_rule_pack
 from ioc_timeline.parsers import SUPPORTED_FORMATS, parse_stream_bytes_with_format
 from ioc_timeline.paths import UnsafePathError, expand_inputs, validate_output_path
 from ioc_timeline.records import LogRecord
@@ -55,6 +58,16 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         print(f"error: invalid --ingested-at timestamp: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 
+    try:
+        pack = (
+            load_rule_pack(args.pack)
+            if args.pack is not None
+            else load_default_rule_pack()
+        )
+    except (RulePackError, UnsafePathError, FileNotFoundError, ValueError) as exc:
+        print(f"error: invalid rule pack: {exc}", file=sys.stderr)
+        return EXIT_USAGE_ERROR
+
     records_out: str | None = args.records_out
     findings_out: str | None = args.findings_out
     envelope_out: str | None = args.envelope_out
@@ -87,7 +100,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         return EXIT_USAGE_ERROR
 
     all_records: list[LogRecord] = []
-    all_findings: list[dict[str, Any]] = []
+    all_matches: list[IOCMatch] = []
 
     for source_path, file_path in inputs:
         if file_path is None:
@@ -106,12 +119,29 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         )
         for line_number, record in parsed:
             all_records.append(record)
-            for match in extract_iocs_from_record(record, line_number):
-                all_findings.append(build_finding(match, ingested_at=ingested_at))
+            all_matches.extend(extract_iocs_from_record(record, line_number, pack=pack))
+
+    dedup_counts = Counter((m.ioc_type, m.value) for m in all_matches)
+    all_findings: list[dict[str, Any]] = [
+        build_finding(
+            match,
+            ingested_at=ingested_at,
+            rule_version=pack.version,
+            dedup_count=dedup_counts[(match.ioc_type, match.value)],
+        )
+        for match in all_matches
+    ]
 
     all_records.sort(key=lambda r: (r.source_path, r.byte_offset))
     sorted_findings = sort_findings(all_findings)
-    envelope = build_envelope(sorted_findings)
+    envelope = build_envelope(
+        sorted_findings,
+        pack_name=pack.id,
+        pack_version=pack.version,
+        pack_schema_version=pack.schema_version,
+        pack_sha256=pack.sha256,
+        pack_engine_compat=pack.engine_compat,
+    )
 
     unparsed_count = sum(1 for rec in all_records if rec.source_format == "unparsed")
     if unparsed_count > 0:
@@ -167,6 +197,17 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_validate_pack(args: argparse.Namespace) -> int:
+    try:
+        pack = load_rule_pack(args.pack_file, check_compat=True)
+    except (RulePackError, UnsafePathError, FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE_ERROR
+
+    _write_output("-", canonical_json(pack.summary_dict()) + "\n")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="koality-ioc-timeline",
@@ -208,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Input log format parser (default: auto).",
     )
     extract_parser.add_argument(
+        "--pack",
+        default=None,
+        help="Path to a versioned TOML rule pack (default: bundled rules/pack-v1/pack.toml).",
+    )
+    extract_parser.add_argument(
         "--ingested-at",
         default=None,
         help="Explicit RFC 3339 UTC timestamp for findings.timestamps.ingested_at (default: 1970-01-01T00:00:00Z).",
@@ -223,6 +269,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to an envelope JSON file (or '-' for stdin).",
     )
     validate_parser.set_defaults(func=_cmd_validate)
+
+    validate_pack_parser = subparsers.add_parser(
+        "validate-pack",
+        help="Validate a TOML rule pack and check engine compatibility.",
+    )
+    validate_pack_parser.add_argument(
+        "pack_file",
+        help="Path to a TOML rule pack file.",
+    )
+    validate_pack_parser.set_defaults(func=_cmd_validate_pack)
 
     return parser
 
