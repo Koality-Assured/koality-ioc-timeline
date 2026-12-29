@@ -141,11 +141,18 @@ def _parse_exact_iso_timestamp(
     if parsed.tzinfo is None:
         return raw_ts, None, precision
 
-    utc_dt = parsed.astimezone(timezone.utc)
+    try:
+        utc_dt = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return raw_ts, None, precision
+    base = (
+        f"{utc_dt.year:04d}-{utc_dt.month:02d}-{utc_dt.day:02d}"
+        f"T{utc_dt.hour:02d}:{utc_dt.minute:02d}:{utc_dt.second:02d}"
+    )
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
-        return raw_ts, utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z", precision
-    return raw_ts, utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), precision
+        return raw_ts, f"{base}.{frac}Z", precision
+    return raw_ts, f"{base}Z", precision
 
 
 def _parse_field_timestamp(value: object) -> tuple[str | None, str | None, str]:

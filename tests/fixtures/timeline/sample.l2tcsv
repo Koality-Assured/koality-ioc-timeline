@@ -1,0 +1,4 @@
+date,time,timezone,MACB,source,sourcetype,type,user,host,short,desc,version,filename,inode,notes,format,extra
+12/28/2026,10:06:00,UTC,M...,FILE,OS:NTFS,Content Modification Time,alice-synth,workstation-01.example,/var/tmp/drop.bin,Modified drop.bin (clock +300s fast),2,/var/tmp/drop.bin,4242,synthetic-skew-fixture,filestat,
+12/28/2026,10:08:00,+00:00,.A..,FILE,OS:NTFS,Last Access Time,alice-synth,workstation-01.example,/var/tmp/drop.bin,"Accessed drop.bin, verified hash d41d8cd98f00b204e9800998ecf8427e",2,/var/tmp/drop.bin,4242,synthetic-skew-fixture,filestat,
+12/28/2026,15:35:00,+05:30,...B,FILE,OS:NTFS,Creation Time,bob-synth,workstation-01.example,/var/tmp/drop.bin,Created drop.bin in UTC+05:30 (10:05:00Z raw),2,/var/tmp/drop.bin,4242,synthetic-skew-fixture,filestat,

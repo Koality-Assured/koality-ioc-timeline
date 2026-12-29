@@ -1,0 +1,2 @@
+1798452090|FILE|fileserver-01.example|svc-backup|Touched staging manifest at 10:01:30Z
+1798452180|REG|fileserver-01.example|svc-backup|Updated run key pointing to https://beacon.example.org/agent
