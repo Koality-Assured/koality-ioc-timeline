@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import stat
 import sys
 import urllib.parse
@@ -14,6 +15,8 @@ STDIN_SOURCE = "stdin"
 _GLOB_CHARS = frozenset("*?[")
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _MACOS_SYSTEM_ALIASES = frozenset({"/var", "/tmp", "/etc"})
+_DRIVE_RELATIVE_RE = re.compile(r"\A[A-Za-z]:(?![\\/])")
+_DRIVE_ABS_PREFIX_RE = re.compile(r"\A[A-Za-z]:[\\/]")
 
 
 class UnsafePathError(ValueError):
@@ -24,6 +27,18 @@ def _reject_null_bytes(raw: str, label: str) -> None:
     """Reject literal or percent-encoded null bytes."""
     if "\x00" in raw or "\x00" in urllib.parse.unquote(raw):
         raise UnsafePathError(f"{label} must not contain null bytes: {raw!r}")
+
+
+def _reject_windows_quirks(raw: str, label: str) -> None:
+    """Reject Windows drive-relative paths (``C:foo``) and NTFS ADS colons."""
+    if _DRIVE_RELATIVE_RE.match(raw):
+        raise UnsafePathError(f"{label} must not be drive-relative: {raw!r}")
+    if os.name == "nt":
+        remainder = raw[3:] if _DRIVE_ABS_PREFIX_RE.match(raw) else raw
+        if ":" in remainder:
+            raise UnsafePathError(
+                f"{label} must not contain NTFS alternate data stream colon: {raw!r}"
+            )
 
 
 def _has_parent_traversal(raw: str) -> bool:
@@ -109,6 +124,7 @@ def validate_output_path(raw: str, *, base_dir: Path | None = None) -> Path:
     if not raw or not raw.strip():
         raise UnsafePathError("Output path must not be empty")
     _reject_null_bytes(raw, "Output path")
+    _reject_windows_quirks(raw, "Output path")
     if _is_unc_path(raw):
         raise UnsafePathError(f"UNC/network output paths are not allowed: {raw!r}")
     if _has_parent_traversal(raw):
@@ -116,14 +132,13 @@ def validate_output_path(raw: str, *, base_dir: Path | None = None) -> Path:
     candidate = Path(raw)
     if not candidate.is_absolute():
         effective_base = (base_dir if base_dir is not None else Path.cwd()).resolve()
-        resolved = candidate.resolve()
+        anchored = effective_base / candidate
+        resolved = anchored.resolve()
         if not resolved.is_relative_to(effective_base):
             raise UnsafePathError(
                 f"Output path escapes base directory via symlink/junction: {raw!r}"
             )
-        _assert_no_link_ancestors(
-            candidate, label="Output path", stop_at=effective_base
-        )
+        _assert_no_link_ancestors(anchored, label="Output path", stop_at=effective_base)
     else:
         _assert_no_link_ancestors(candidate, label="Output path")
     return candidate
@@ -134,6 +149,7 @@ def validate_pack_path(raw: str, *, base_dir: Path | None = None) -> Path:
     if not raw or not raw.strip():
         raise UnsafePathError("Pack path must not be empty")
     _reject_null_bytes(raw, "Pack path")
+    _reject_windows_quirks(raw, "Pack path")
     if _is_unc_path(raw):
         raise UnsafePathError(f"UNC/network pack paths are not allowed: {raw!r}")
     if _has_parent_traversal(raw):
@@ -142,20 +158,23 @@ def validate_pack_path(raw: str, *, base_dir: Path | None = None) -> Path:
     candidate = Path(raw)
     if not candidate.is_absolute():
         effective_base = (base_dir if base_dir is not None else Path.cwd()).resolve()
-        resolved = candidate.resolve()
+        anchored = effective_base / candidate
+        resolved = anchored.resolve()
         if not resolved.is_relative_to(effective_base):
             raise UnsafePathError(
                 f"Pack path escapes base directory via symlink/junction: {raw!r}"
             )
-        _assert_no_link_ancestors(candidate, label="Pack path", stop_at=effective_base)
+        _assert_no_link_ancestors(anchored, label="Pack path", stop_at=effective_base)
     else:
-        _assert_no_link_ancestors(candidate, label="Pack path")
+        anchored = candidate
+        _assert_no_link_ancestors(anchored, label="Pack path")
+        resolved = anchored.resolve()
 
-    if not candidate.exists():
+    if not anchored.exists():
         raise FileNotFoundError(f"Pack path does not exist: {raw!r}")
-    if not candidate.is_file():
+    if not anchored.is_file():
         raise ValueError(f"Pack path is not a regular file: {raw!r}")
-    return candidate.resolve()
+    return resolved
 
 
 def normalize_source_path(raw: str, *, base_dir: Path | None = None) -> str:
@@ -169,6 +188,7 @@ def normalize_source_path(raw: str, *, base_dir: Path | None = None) -> str:
     if not raw or not raw.strip():
         raise UnsafePathError("Source path must not be empty")
     _reject_null_bytes(raw, "Source path")
+    _reject_windows_quirks(raw, "Source path")
     if _is_unc_path(raw):
         raise UnsafePathError(f"UNC/network source paths are not allowed: {raw!r}")
     if _has_parent_traversal(raw):
@@ -177,11 +197,12 @@ def normalize_source_path(raw: str, *, base_dir: Path | None = None) -> str:
     candidate = Path(raw)
     if base_dir is not None:
         base_resolved = base_dir.resolve()
-        resolved = candidate.resolve()
+        anchored = candidate if candidate.is_absolute() else base_resolved / candidate
+        resolved = anchored.resolve()
         if resolved.is_relative_to(base_resolved):
             if not candidate.is_absolute():
                 _assert_no_link_ancestors(
-                    candidate, label="Source path", stop_at=base_resolved
+                    anchored, label="Source path", stop_at=base_resolved
                 )
             return resolved.relative_to(base_resolved).as_posix()
         if not candidate.is_absolute():
@@ -223,6 +244,7 @@ def expand_inputs(
         if not raw or not raw.strip():
             raise UnsafePathError("Input path must not be empty")
         _reject_null_bytes(raw, "Input path")
+        _reject_windows_quirks(raw, "Input path")
         if _is_unc_path(raw):
             raise UnsafePathError(f"UNC/network input paths are not allowed: {raw!r}")
         if _has_parent_traversal(raw):
@@ -234,7 +256,8 @@ def expand_inputs(
                 if Path(raw).is_absolute()
                 else effective_base
             )
-            matches = sorted(glob.glob(raw, recursive=True))
+            glob_pattern = raw if Path(raw).is_absolute() else str(effective_base / raw)
+            matches = sorted(glob.glob(glob_pattern, recursive=True))
             file_matches = [Path(m) for m in matches if not Path(m).is_dir()]
             if not file_matches:
                 raise FileNotFoundError(f"Input glob matched no files: {raw!r}")
@@ -257,16 +280,18 @@ def expand_inputs(
         else:
             path = Path(raw)
             if not path.is_absolute():
+                anchored = effective_base / path
                 _assert_no_link_ancestors(
-                    path, label="Input path", stop_at=effective_base
+                    anchored, label="Input path", stop_at=effective_base
                 )
             else:
-                _assert_no_link_ancestors(path, label="Input path")
-            if not path.exists():
+                anchored = path
+                _assert_no_link_ancestors(anchored, label="Input path")
+            if not anchored.exists():
                 raise FileNotFoundError(f"Input path does not exist: {raw!r}")
-            if not path.is_file():
+            if not anchored.is_file():
                 raise ValueError(f"Input path is not a regular file: {raw!r}")
-            resolved = path.resolve()
+            resolved = anchored.resolve()
             if not path.is_absolute() and not resolved.is_relative_to(effective_base):
                 raise UnsafePathError(
                     f"Input path escapes base directory via symlink/junction: {raw!r}"

@@ -6,6 +6,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -259,10 +260,23 @@ def test_pack_schema_and_toml_hardening_rejections(tmp_path: Path) -> None:
                 tmp_path / "bad_hash.toml", exclusions={"hashes": ["not-a-hash"]}
             )
         )
-    with pytest.raises(RulePackError, match="URL"):
-        load_rule_pack(
-            _write_pack(tmp_path / "bad_url.toml", exclusions={"urls": ["example.com"]})
-        )
+    for bad_url in (
+        "example.com",
+        "https://999.999.999.999/bad",
+        "https://[invalid",
+        "https:///nohost",
+        "https://example.com:99999/",
+    ):
+        with pytest.raises(RulePackError, match="URL"):
+            load_rule_pack(
+                _write_pack(tmp_path / "bad_url.toml", exclusions={"urls": [bad_url]})
+            )
+        with pytest.raises(RulePackError, match="URL prefix"):
+            load_rule_pack(
+                _write_pack(
+                    tmp_path / "bad_up.toml", exclusions={"url_prefixes": [bad_url]}
+                )
+            )
 
     # Deeply nested inline arrays fail before tomllib recursion limit
     p_deep = tmp_path / "deep.toml"
@@ -585,3 +599,140 @@ def test_extract_pack_incompatible_fails_closed_cp1252_safe(tmp_path: Path) -> N
     assert proc.returncode == EXIT_USAGE_ERROR
     assert proc.stdout == b""
     assert b"requires engine" in proc.stderr
+
+
+def test_review_r1_dos_and_scaling_guards() -> None:
+    # 1. BLOCKER: 100 KB escaped-quote flood in _read_quoted_value / Pass 2
+    payload_quotes = '"' + '\\"' * 50_000
+    t0 = time.perf_counter()
+    assert _extract_line(payload_quotes) == []
+    elapsed_quotes = time.perf_counter() - t0
+    assert elapsed_quotes < 0.5, f"escaped quote scan too slow: {elapsed_quotes:.3f}s"
+
+    # 2. MAJOR-2: 100 KB dotless domain/IPv4 backtracking inputs
+    t1 = time.perf_counter()
+    assert _extract_line("x" * 100_000) == []
+    assert _extract_line("1" * 100_000) == []
+    elapsed_nodot = time.perf_counter() - t1
+    assert elapsed_nodot < 0.5, f"dotless scan too slow: {elapsed_nodot:.3f}s"
+
+    # 3. MAJOR-3: Dense 100 KB IPv4 and URL lines with _IntervalSet bisect
+    t2 = time.perf_counter()
+    res_ips = _extract_line("192.0.2.1 " * 10_000)
+    elapsed_ips = time.perf_counter() - t2
+    assert len(res_ips) == 10_000
+    assert elapsed_ips < 2.0, f"dense IPv4 scan too slow: {elapsed_ips:.3f}s"
+
+    t3 = time.perf_counter()
+    res_urls = _extract_line("http://a.co " * 8_500)
+    elapsed_urls = time.perf_counter() - t3
+    assert len(res_urls) == 8_500
+    assert elapsed_urls < 2.0, f"dense URL scan too slow: {elapsed_urls:.3f}s"
+
+
+def test_review_r1_inline_ua_http_protocol_and_context_controls() -> None:
+    # 4. MAJOR-4: inline User-Agent: must NOT swallow trailing KV IOCs
+    assert _extract_line('msg="GET /" User-Agent: curl/8.5.0 src=192.0.2.10') == [
+        ("user_agent", "curl/8.5.0"),
+        ("ipv4", "192.0.2.10"),
+    ]
+    # Comment with '=' inside parens is preserved while trailing src= still breaks cleanly
+    assert _extract_line(
+        "msg=hi User-Agent: CustomBot/1.0 (v=2) src=198.51.100.25"
+    ) == [
+        ("user_agent", "CustomBot/1.0 (v=2)"),
+        ("ipv4", "198.51.100.25"),
+    ]
+    # Standalone header line still reads full value including spaces
+    assert _extract_line(
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+    ) == [
+        (
+            "user_agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36",
+        )
+    ]
+
+    # 9. MINOR: Pass 2 rejects HTTP/ protocol version tokens
+    assert _extract_line('log "HTTP/1.1 (ok)" 200') == []
+
+    # 9. MINOR: Context strips tab/C1/bidi control chars
+    line = "pre\t\x85\u202esrc=192.0.2.10\u200bpost"
+    line_no, record = parse_stream_bytes(line.encode("utf-8"), "ctx.log")[0]
+    match = extract_iocs_from_record(record, line_no)[0]
+    assert "\t" not in match.context
+    assert "\x85" not in match.context
+    assert "\u202e" not in match.context
+    assert "\u200b" not in match.context
+
+
+def test_review_r1_url_exclusions_toml_4quote_dotted_keys_and_semver(
+    tmp_path: Path,
+) -> None:
+    # 5. MAJOR-5: URL & prefix exclusions canonicalize scheme+host while preserving path case
+    pack = load_rule_pack(
+        _write_pack(
+            tmp_path / "url_excl.toml",
+            exclusions={
+                "urls": ["HTTPS://Beacon.Example.COM/Api"],
+                "url_prefixes": ["HTTPS://Alerts.Example.COM/pub/"],
+            },
+        )
+    )
+    assert pack.is_excluded("url", "https://beacon.example.com/Api") is True
+    assert pack.is_excluded("url", "https://beacon.example.com/api") is False
+    assert pack.is_excluded("url", "https://alerts.example.com/pub/file") is True
+    assert pack.is_excluded("url", "https://alerts.example.com/Pub/file") is False
+
+    # 6. MAJOR-6: 4-quote multiline closing delimiter must not hide subsequent nesting
+    four_quote = (
+        'desc = """hello""""\n'
+        + "a = "
+        + "[" * (MAX_TOML_DEPTH + 3)
+        + "1"
+        + "]" * (MAX_TOML_DEPTH + 3)
+        + "\n"
+    )
+    p_4q = tmp_path / "four_quote.toml"
+    p_4q.write_text(four_quote, encoding="utf-8")
+    with pytest.raises(RulePackError, match="nesting depth"):
+        load_rule_pack(p_4q)
+
+    # 6. MAJOR-6: 2000-segment dotted key assignment & table header rejected
+    p_dotted = tmp_path / "dotted.toml"
+    p_dotted.write_text("a." * 1999 + "a = 1\n", encoding="utf-8")
+    with pytest.raises(RulePackError, match="key nesting depth"):
+        load_rule_pack(p_dotted)
+
+    p_header = tmp_path / "dotted_header.toml"
+    p_header.write_text("[" + "a." * 1999 + "a]\n", encoding="utf-8")
+    with pytest.raises(RulePackError, match="key nesting depth"):
+        load_rule_pack(p_header)
+
+    # 8. MINOR: Oversize SemVer numeric components raise RulePackError, not ValueError
+    with pytest.raises(RulePackError, match="digits"):
+        parse_semver("1" * 5000 + ".0.0")
+    with pytest.raises(RulePackError, match="digits"):
+        parse_semver("1.0.0-" + "9" * 25)
+
+
+def test_review_r1_windows_drive_relative_and_ads_rejected(tmp_path: Path) -> None:
+    from ioc_timeline.paths import validate_output_path, validate_pack_path
+
+    # Drive-relative paths rejected cross-platform
+    with pytest.raises(UnsafePathError, match="drive-relative"):
+        validate_pack_path("C:pack.toml")
+    with pytest.raises(UnsafePathError, match="drive-relative"):
+        validate_output_path("C:out.json")
+
+    if os.name == "nt":
+        with pytest.raises(UnsafePathError, match="alternate data stream"):
+            validate_pack_path(str(tmp_path / "pack.toml:hidden"))
+        with pytest.raises(UnsafePathError, match="alternate data stream"):
+            validate_output_path("out.json:stream")
+
+    # Relative path resolution respects explicit base_dir (not ambient cwd)
+    base = tmp_path / "explicit_base"
+    base.mkdir()
+    p = _write_pack(base / "pack.toml")
+    assert validate_pack_path("pack.toml", base_dir=base) == p.resolve()

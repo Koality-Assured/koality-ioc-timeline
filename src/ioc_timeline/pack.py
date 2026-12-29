@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.resources
 import ipaddress
+import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ioc_timeline import PACK_SCHEMA_VERSION, __version__
-from ioc_timeline.paths import validate_pack_path
+from ioc_timeline.paths import UnsafePathError, validate_pack_path
+from ioc_timeline.validators import validate_and_normalize_url
 
 SUPPORTED_IOC_TYPES: tuple[str, ...] = (
     "ipv4",
@@ -29,6 +33,7 @@ DEFAULT_CONTEXT_SPAN = 32
 MAX_CONTEXT_SPAN = 256
 MAX_PACK_BYTES = 1_048_576  # 1 MiB
 MAX_TOML_DEPTH = 16
+MAX_SEMVER_DIGITS = 18
 MAX_EXCLUSION_ENTRIES = 10_000
 MAX_DESCRIPTION_CHARS = 512
 
@@ -62,7 +67,6 @@ _SEMVER_RE = re.compile(
 _COMPAT_CLAUSE_RE = re.compile(r"\A(>=|<=|!=|==|>|<)?\s*([^\s,]+)\Z")
 _HEX_HASH_RE = re.compile(r"\A(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 _DOMAIN_LABEL_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
-_URL_SCHEME_RE = re.compile(r"\A(?:https?|ftp)://\S+\Z", re.IGNORECASE)
 _SUPPORTED_OPERATORS = frozenset({"==", "!=", ">=", "<=", ">", "<"})
 
 
@@ -118,6 +122,12 @@ def parse_semver(value: str, *, label: str = "version") -> SemVer:
     match = _SEMVER_RE.match(value)
     if not match:
         raise RulePackError(f"Invalid {label} SemVer string: {value!r}")
+    for group_idx in (1, 2, 3):
+        digits = match.group(group_idx)
+        if len(digits) > MAX_SEMVER_DIGITS:
+            raise RulePackError(
+                f"Invalid {label}: numeric component exceeds {MAX_SEMVER_DIGITS} digits: {value!r}"
+            )
     major, minor, patch = (
         int(match.group(1)),
         int(match.group(2)),
@@ -128,15 +138,16 @@ def parse_semver(value: str, *, label: str = "version") -> SemVer:
     if pre_raw is not None:
         parts = pre_raw.split(".")
         for part in parts:
-            if (
-                part.isascii()
-                and part.isdigit()
-                and len(part) > 1
-                and part.startswith("0")
-            ):
-                raise RulePackError(
-                    f"Invalid {label} prerelease identifier with leading zero: {value!r}"
-                )
+            if part.isascii() and part.isdigit():
+                if len(part) > 1 and part.startswith("0"):
+                    raise RulePackError(
+                        f"Invalid {label} prerelease identifier with leading zero: {value!r}"
+                    )
+                if len(part) > MAX_SEMVER_DIGITS:
+                    raise RulePackError(
+                        f"Invalid {label}: numeric prerelease identifier exceeds "
+                        f"{MAX_SEMVER_DIGITS} digits: {value!r}"
+                    )
         prerelease = tuple(parts)
     build = match.group(5) or ""
     return SemVer(
@@ -232,7 +243,7 @@ class RulePackExclusions:
             if value.lower() in self.hashes:
                 return True
         elif ioc_type == "url":
-            if value in self.urls or value.lower() in self.urls:
+            if value in self.urls:
                 return True
             for prefix in self.url_prefixes:
                 if value.startswith(prefix):
@@ -284,14 +295,119 @@ class RulePack:
         }
 
 
+def _count_key_segments(key_text: str) -> int:
+    """Count dot-separated TOML key segments, respecting quoted key segments."""
+    segments = 0
+    in_basic = False
+    in_literal = False
+    escaped = False
+    has_token = False
+    for ch in key_text:
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+            has_token = True
+        elif ch == "'":
+            in_literal = True
+            has_token = True
+        elif ch == ".":
+            if has_token:
+                segments += 1
+                has_token = False
+        elif ch not in (" ", "\t"):
+            has_token = True
+    if has_token:
+        segments += 1
+    return segments
+
+
+def _check_toml_line_key_depth(line: str, max_depth: int) -> None:
+    """Enforce dotted-key segment depth on TOML table headers and key assignments."""
+    stripped = line.lstrip(" \t")
+    if not stripped or stripped.startswith("#"):
+        return
+    if stripped.startswith("["):
+        is_array_table = stripped.startswith("[[")
+        open_len = 2 if is_array_table else 1
+        close_tok = "]]" if is_array_table else "]"
+        end_idx = stripped.find(close_tok, open_len)
+        if end_idx > open_len:
+            header = stripped[open_len:end_idx]
+            if _count_key_segments(header) > max_depth:
+                raise RulePackError(
+                    f"Rule pack TOML exceeds maximum key nesting depth ({max_depth})"
+                )
+        return
+    # Scan for top-level '=' outside quotes to extract the LHS key path.
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for idx, ch in enumerate(stripped):
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch == "#":
+            return
+        elif ch == "=":
+            if _count_key_segments(stripped[:idx]) > max_depth:
+                raise RulePackError(
+                    f"Rule pack TOML exceeds maximum key nesting depth ({max_depth})"
+                )
+            return
+
+
+def _check_parsed_dict_depth(data: Any, max_depth: int = MAX_TOML_DEPTH) -> None:
+    """Iteratively verify parsed TOML container depth stays within ``max_depth``."""
+    stack: list[tuple[Any, int]] = [(data, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            raise RulePackError(
+                f"Rule pack TOML exceeds maximum nesting depth ({max_depth})"
+            )
+        if isinstance(item, dict):
+            for val in item.values():
+                if isinstance(val, (dict, list)):
+                    stack.append((val, depth + 1))
+        elif isinstance(item, list):
+            for val in item:
+                if isinstance(val, (dict, list)):
+                    stack.append((val, depth + 1))
+
+
 def _check_toml_nesting_depth(text: str, max_depth: int = MAX_TOML_DEPTH) -> None:
-    """Linear-time TOML inline array/table nesting depth guard before ``tomllib.loads``."""
+    """Linear-time TOML nesting & dotted-key depth guard before ``tomllib.loads``.
+
+    Handles TOML 1.0 multiline closing delimiters of 3, 4, or 5 consecutive quotes
+    so ``\"\"\"\"`` / ``''''`` cannot desynchronize string tracking.
+    """
     depth = 0
     in_basic = False
     in_basic_multi = False
     in_literal = False
     in_literal_multi = False
     escaped = False
+    at_line_start = True
     i = 0
     n = len(text)
     while i < n:
@@ -302,8 +418,18 @@ def _check_toml_nesting_depth(text: str, max_depth: int = MAX_TOML_DEPTH) -> Non
             elif ch == "\\":
                 escaped = True
             elif text[i : i + 3] == '"""':
+                qend = i + 3
+                while qend < n and text[qend] == '"':
+                    qend += 1
+                qcount = qend - i
+                if qcount >= 6:
+                    raise RulePackError(
+                        "Invalid multiline basic string delimiter in rule pack TOML"
+                    )
                 in_basic_multi = False
-                i += 2
+                i = qend - 1
+            elif ch == "\n":
+                at_line_start = False
         elif in_basic:
             if escaped:
                 escaped = False
@@ -313,17 +439,35 @@ def _check_toml_nesting_depth(text: str, max_depth: int = MAX_TOML_DEPTH) -> Non
                 in_basic = False
         elif in_literal_multi:
             if text[i : i + 3] == "'''":
+                qend = i + 3
+                while qend < n and text[qend] == "'":
+                    qend += 1
+                qcount = qend - i
+                if qcount >= 6:
+                    raise RulePackError(
+                        "Invalid multiline literal string delimiter in rule pack TOML"
+                    )
                 in_literal_multi = False
-                i += 2
+                i = qend - 1
+            elif ch == "\n":
+                at_line_start = False
         elif in_literal:
             if ch == "'":
                 in_literal = False
         else:
-            if ch == "#":
+            if at_line_start and depth == 0:
+                line_end = text.find("\n", i)
+                line_slice = text[i:] if line_end == -1 else text[i:line_end]
+                _check_toml_line_key_depth(line_slice, max_depth)
+                at_line_start = False
+            if ch == "\n":
+                at_line_start = True
+            elif ch == "#":
                 newline = text.find("\n", i)
                 if newline == -1:
                     break
                 i = newline
+                at_line_start = True
             elif text[i : i + 3] == '"""':
                 in_basic_multi = True
                 i += 2
@@ -432,17 +576,19 @@ def _validate_exclusions(raw: Any) -> RulePackExclusions:
 
     urls: set[str] = set()
     for entry in _validate_str_list(raw.get("urls", []), field_name="urls"):
-        if not _URL_SCHEME_RE.match(entry):
+        normalized_url = validate_and_normalize_url(entry)
+        if normalized_url is None:
             raise RulePackError(f"Invalid exclusion URL: {entry!r}")
-        urls.add(entry)
+        urls.add(normalized_url)
 
     url_prefixes: list[str] = []
     for entry in _validate_str_list(
         raw.get("url_prefixes", []), field_name="url_prefixes"
     ):
-        if not _URL_SCHEME_RE.match(entry):
+        normalized_prefix = validate_and_normalize_url(entry)
+        if normalized_prefix is None:
             raise RulePackError(f"Invalid exclusion URL prefix: {entry!r}")
-        url_prefixes.append(entry)
+        url_prefixes.append(normalized_prefix)
 
     user_agents = frozenset(
         item.lower()
@@ -605,6 +751,7 @@ def _parse_pack_bytes(
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
         raise RulePackError(f"Failed to parse rule pack TOML: {exc}") from exc
 
+    _check_parsed_dict_depth(parsed, max_depth=MAX_TOML_DEPTH)
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     return validate_rule_pack_data(
         parsed,
@@ -615,6 +762,46 @@ def _parse_pack_bytes(
     )
 
 
+def _read_pack_bytes_safe(path: Path, *, max_bytes: int = MAX_PACK_BYTES) -> bytes:
+    """Open a validated rule pack without following symlinks and perform a bounded read."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnsafePathError(f"Pack path must not be a symlink: {path!r}") from exc
+        raise RulePackError(f"Failed to open rule pack {path!r}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RulePackError(f"Rule pack is not a regular file: {path!r}")
+        if st.st_size > max_bytes:
+            raise RulePackError(
+                f"Rule pack exceeds maximum file size ({max_bytes} bytes): {path!r}"
+            )
+        chunks: list[bytes] = []
+        total = 0
+        limit = max_bytes + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > max_bytes:
+            raise RulePackError(
+                f"Rule pack exceeds maximum file size ({max_bytes} bytes): {path!r}"
+            )
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def load_rule_pack(
     path: str | Path,
     *,
@@ -622,12 +809,9 @@ def load_rule_pack(
     engine_version: str = __version__,
     check_compat: bool = True,
 ) -> RulePack:
-    """Safely validate path, read raw bytes, hash SHA-256, and parse a TOML rule pack."""
+    """Safely validate path, read raw bytes without following links, hash SHA-256, and parse."""
     validated_path = validate_pack_path(str(path), base_dir=base_dir)
-    try:
-        raw_bytes = validated_path.read_bytes()
-    except OSError as exc:
-        raise RulePackError(f"Failed to read rule pack {path!r}: {exc}") from exc
+    raw_bytes = _read_pack_bytes_safe(validated_path)
     return _parse_pack_bytes(
         raw_bytes,
         source_path=str(validated_path),
