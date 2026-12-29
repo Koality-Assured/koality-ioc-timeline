@@ -141,7 +141,10 @@ def _parse_exact_iso_timestamp(
     if parsed.tzinfo is None:
         return raw_ts, None, precision
 
-    utc_dt = parsed.astimezone(timezone.utc)
+    try:
+        utc_dt = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return raw_ts, None, precision
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
         return raw_ts, utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z", precision

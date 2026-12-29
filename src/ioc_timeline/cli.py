@@ -21,14 +21,45 @@ from ioc_timeline.envelope import (
     validate_envelope,
 )
 from ioc_timeline.extractor import IOCMatch, extract_iocs_from_record
+from ioc_timeline.macb import (
+    MacbParseError,
+    detect_macb_format,
+    parse_l2tcsv_bytes,
+    parse_tln_bytes,
+)
 from ioc_timeline.pack import RulePackError, load_default_rule_pack, load_rule_pack
 from ioc_timeline.parsers import SUPPORTED_FORMATS, parse_stream_bytes_with_format
-from ioc_timeline.paths import UnsafePathError, expand_inputs, validate_output_path
+from ioc_timeline.paths import (
+    DEFAULT_MAX_INPUT_BYTES,
+    UnsafePathError,
+    atomic_write_text,
+    check_output_collisions,
+    expand_inputs,
+    normalize_source_path,
+    safe_read_bytes,
+    validate_output_path,
+)
 from ioc_timeline.records import LogRecord
+from ioc_timeline.timeline import (
+    SkewAnchor,
+    TimelineError,
+    TimelineEvent,
+    build_timeline_metadata,
+    compute_clock_skew_map,
+    event_from_log_record,
+    event_from_macb_record,
+    merge_and_sort_events,
+    parse_skew_anchor_spec,
+    parse_source_offset_spec,
+    serialize_timeline_csv,
+    serialize_timeline_jsonl,
+)
 
 EXIT_OK = 0
 EXIT_USAGE_ERROR = 1
 EXIT_NO_FINDINGS = 2
+
+TIMELINE_FORMATS: tuple[str, ...] = (*SUPPORTED_FORMATS, "l2tcsv", "tln")
 
 
 def _write_output(target: str, content: str) -> None:
@@ -41,10 +72,18 @@ def _write_output(target: str, content: str) -> None:
             sys.stdout.write(content)
             sys.stdout.flush()
         return
-    out_path = validate_output_path(target)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
+    atomic_write_text(target, content)
+
+
+def _read_stdin_bytes_capped(max_bytes: int = DEFAULT_MAX_INPUT_BYTES) -> bytes:
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is not None:
+        raw = buffer.read(max_bytes + 1)
+    else:
+        raw = sys.stdin.read(max_bytes + 1).encode("utf-8")
+    if len(raw) > max_bytes:
+        raise ValueError(f"stdin exceeds maximum input size ({max_bytes} bytes)")
+    return raw
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
@@ -54,7 +93,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
             if args.ingested_at is not None
             else DEFAULT_INGESTED_AT
         )
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         print(f"error: invalid --ingested-at timestamp: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 
@@ -85,16 +124,25 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         )
         return EXIT_USAGE_ERROR
 
-    for target in (records_out, findings_out, envelope_out):
+    named_outputs: list[tuple[str, Path]] = []
+    for label, target in (
+        ("--records-out", records_out),
+        ("--findings-out", findings_out),
+        ("--envelope-out", envelope_out),
+    ):
         if target is not None and target != "-":
             try:
-                validate_output_path(target)
+                named_outputs.append((label, validate_output_path(target)))
             except UnsafePathError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return EXIT_USAGE_ERROR
 
     try:
         inputs = expand_inputs(args.inputs)
+        check_output_collisions(
+            named_outputs,
+            input_paths=[fp for _, fp in inputs if fp is not None],
+        )
     except (UnsafePathError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
@@ -103,14 +151,17 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     all_matches: list[IOCMatch] = []
 
     for source_path, file_path in inputs:
-        if file_path is None:
-            raw_bytes = sys.stdin.buffer.read()
-        else:
-            try:
-                raw_bytes = file_path.read_bytes()
-            except OSError as exc:
-                print(f"error: failed to read {file_path}: {exc}", file=sys.stderr)
-                return EXIT_USAGE_ERROR
+        try:
+            raw_bytes = (
+                _read_stdin_bytes_capped()
+                if file_path is None
+                else safe_read_bytes(file_path)
+            )
+        except (UnsafePathError, OSError, ValueError) as exc:
+            print(
+                f"error: failed to read {file_path or 'stdin'}: {exc}", file=sys.stderr
+            )
+            return EXIT_USAGE_ERROR
 
         parsed = parse_stream_bytes_with_format(
             raw_bytes,
@@ -167,25 +218,229 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     return EXIT_OK if sorted_findings else EXIT_NO_FINDINGS
 
 
+def _cmd_timeline(args: argparse.Namespace) -> int:
+    if not args.inputs and not args.l2tcsv and not args.tln:
+        print(
+            "error: at least one input path, '-', --l2tcsv, or --tln is required",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE_ERROR
+
+    jsonl_out: str | None = args.timeline_jsonl
+    csv_out: str | None = args.timeline_csv
+    metadata_out: str | None = args.metadata_out
+
+    if jsonl_out is None and csv_out is None and metadata_out is None:
+        jsonl_out = "-"
+
+    stdout_targets = sum(
+        1 for target in (jsonl_out, csv_out, metadata_out) if target == "-"
+    )
+    if stdout_targets > 1:
+        print(
+            "error: at most one output flag may write to stdout ('-')",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE_ERROR
+
+    named_outputs: list[tuple[str, Path]] = []
+    for label, target in (
+        ("--timeline-jsonl", jsonl_out),
+        ("--timeline-csv", csv_out),
+        ("--metadata-out", metadata_out),
+    ):
+        if target is not None and target != "-":
+            try:
+                named_outputs.append((label, validate_output_path(target)))
+            except UnsafePathError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_USAGE_ERROR
+
+    try:
+        # Collect (source_path, resolved_path_or_none, forced_format) entries.
+        resolved_inputs: list[tuple[str, Path | None, str]] = []
+        seen_real: dict[str, str] = {}
+
+        def _add_entries(raw_specs: Sequence[str], forced_format: str) -> None:
+            for src, fp in expand_inputs(raw_specs):
+                key = "stdin" if fp is None else str(fp)
+                if key in seen_real:
+                    if seen_real[key] != forced_format:
+                        raise TimelineError(
+                            f"Input {src!r} specified multiple times with conflicting formats"
+                        )
+                    continue
+                seen_real[key] = forced_format
+                resolved_inputs.append((src, fp, forced_format))
+
+        if args.inputs:
+            _add_entries(args.inputs, args.format)
+        if args.l2tcsv:
+            _add_entries(args.l2tcsv, "l2tcsv")
+        if args.tln:
+            _add_entries(args.tln, "tln")
+
+        check_output_collisions(
+            named_outputs,
+            input_paths=[fp for _, fp, _ in resolved_inputs if fp is not None],
+        )
+
+        # Parse and normalize clock-skew specifications.
+        base_dir = Path.cwd()
+        explicit_offsets: dict[str, int] = {}
+        for spec in args.source_offset or ():
+            raw_src, offset_us = parse_source_offset_spec(spec)
+            norm_src = (
+                "stdin"
+                if raw_src in ("-", "stdin")
+                else normalize_source_path(raw_src, base_dir=base_dir)
+            )
+            if norm_src in explicit_offsets:
+                raise TimelineError(
+                    f"Duplicate --source-offset for source {norm_src!r}"
+                )
+            explicit_offsets[norm_src] = offset_us
+
+        anchors: list[SkewAnchor] = []
+        for spec in args.skew_anchor or ():
+            anchor = parse_skew_anchor_spec(spec)
+            norm_src = (
+                "stdin"
+                if anchor.source_path in ("-", "stdin")
+                else normalize_source_path(anchor.source_path, base_dir=base_dir)
+            )
+            anchors.append(
+                SkewAnchor(
+                    source_path=norm_src,
+                    observed_utc=anchor.observed_utc,
+                    reference_utc=anchor.reference_utc,
+                    offset_us=anchor.offset_us,
+                )
+            )
+
+        skew_map = compute_clock_skew_map(
+            [src for src, _, _ in resolved_inputs],
+            explicit_offsets=explicit_offsets,
+            anchors=anchors,
+        )
+
+        apply_skew = bool(args.apply_skew)
+        events: list[TimelineEvent] = []
+        log_record_count = 0
+        unparsed_count = 0
+
+        for source_path, file_path, fmt in resolved_inputs:
+            raw_bytes = (
+                _read_stdin_bytes_capped()
+                if file_path is None
+                else safe_read_bytes(file_path)
+            )
+            skew = skew_map[source_path]
+            effective_fmt = fmt
+            if fmt == "auto":
+                detected_macb = detect_macb_format(raw_bytes)
+                if detected_macb is not None:
+                    effective_fmt = detected_macb
+
+            if effective_fmt == "l2tcsv":
+                macb_records = parse_l2tcsv_bytes(raw_bytes, source_path)
+                for rec in macb_records:
+                    events.append(
+                        event_from_macb_record(rec, skew=skew, apply_skew=apply_skew)
+                    )
+            elif effective_fmt == "tln":
+                macb_records = parse_tln_bytes(raw_bytes, source_path)
+                for rec in macb_records:
+                    events.append(
+                        event_from_macb_record(rec, skew=skew, apply_skew=apply_skew)
+                    )
+            else:
+                parsed_logs = parse_stream_bytes_with_format(
+                    raw_bytes, source_path, format_name=effective_fmt
+                )
+                for line_number, log_rec in parsed_logs:
+                    log_record_count += 1
+                    if log_rec.source_format == "unparsed":
+                        unparsed_count += 1
+                    events.append(
+                        event_from_log_record(
+                            log_rec,
+                            line_number,
+                            skew=skew,
+                            apply_skew=apply_skew,
+                        )
+                    )
+
+        sorted_events = merge_and_sort_events(events)
+        metadata = build_timeline_metadata(
+            sorted_events,
+            skew_map=skew_map,
+            apply_skew=apply_skew,
+        )
+    except (
+        MacbParseError,
+        TimelineError,
+        UnsafePathError,
+        FileNotFoundError,
+        OSError,
+        UnicodeDecodeError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE_ERROR
+
+    if unparsed_count > 0:
+        print(
+            f"warning: {unparsed_count} of {log_record_count} log line(s) unparsed",
+            file=sys.stderr,
+        )
+
+    try:
+        if jsonl_out is not None:
+            _write_output(jsonl_out, serialize_timeline_jsonl(sorted_events, metadata))
+        if csv_out is not None:
+            _write_output(csv_out, serialize_timeline_csv(sorted_events))
+        if metadata_out is not None:
+            _write_output(metadata_out, serialize_envelope(metadata))
+    except (UnsafePathError, OSError) as exc:
+        print(f"error: failed to write output: {exc}", file=sys.stderr)
+        return EXIT_USAGE_ERROR
+
+    return EXIT_OK if sorted_events else EXIT_NO_FINDINGS
+
+
 def _cmd_validate(args: argparse.Namespace) -> int:
     try:
         if args.envelope_file == "-":
-            buffer = getattr(sys.stdin, "buffer", None)
-            if buffer is not None:
-                raw_text = buffer.read().decode("utf-8")
-            else:
-                raw_text = sys.stdin.read()
+            raw_text = _read_stdin_bytes_capped().decode("utf-8")
         else:
-            path = Path(args.envelope_file)
-            if "\x00" in args.envelope_file or not path.is_file():
+            if "\x00" in args.envelope_file:
                 print(
                     f"error: envelope file not found: {args.envelope_file!r}",
                     file=sys.stderr,
                 )
                 return EXIT_USAGE_ERROR
-            raw_text = path.read_text(encoding="utf-8")
+            path = Path(args.envelope_file)
+            if not path.is_file():
+                print(
+                    f"error: envelope file not found: {args.envelope_file!r}",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE_ERROR
+            raw_text = safe_read_bytes(path, label="Envelope file").decode("utf-8")
         data = strict_json_loads(raw_text)
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+    except (
+        UnsafePathError,
+        OSError,
+        UnicodeDecodeError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
         print(f"error: failed to parse envelope JSON: {exc}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 
@@ -260,6 +515,69 @@ def build_parser() -> argparse.ArgumentParser:
     )
     extract_parser.set_defaults(func=_cmd_extract)
 
+    timeline_parser = subparsers.add_parser(
+        "timeline",
+        help="Merge logs with plaso l2tcsv/TLN evidence and report clock skew.",
+    )
+    timeline_parser.add_argument(
+        "inputs",
+        nargs="*",
+        help="Input log, plaso l2tcsv, or TLN paths, globs, or '-' for stdin.",
+    )
+    timeline_parser.add_argument(
+        "--l2tcsv",
+        action="append",
+        default=[],
+        help="Explicit plaso 17-column l2tcsv CSV file (repeatable).",
+    )
+    timeline_parser.add_argument(
+        "--tln",
+        action="append",
+        default=[],
+        help="Explicit 5-column pipe-delimited TLN file (repeatable).",
+    )
+    timeline_parser.add_argument(
+        "--format",
+        choices=TIMELINE_FORMATS,
+        default="auto",
+        help="Input parser for positional inputs (default: auto).",
+    )
+    timeline_parser.add_argument(
+        "--timeline-jsonl",
+        default=None,
+        help="Write timeline JSONL (metadata row + events) to path or '-' (default stdout if no output flag is set).",
+    )
+    timeline_parser.add_argument(
+        "--timeline-csv",
+        default=None,
+        help="Write formula-safe timeline CSV to path or '-'.",
+    )
+    timeline_parser.add_argument(
+        "--metadata-out",
+        default=None,
+        help="Write standalone timeline metadata JSON (including clock-skew offsets) to path or '-'.",
+    )
+    timeline_parser.add_argument(
+        "--source-offset",
+        action="append",
+        default=[],
+        metavar="SOURCE=SECONDS",
+        help="Explicit per-source clock-skew offset in seconds (adjusted = normalized + offset). Repeatable.",
+    )
+    timeline_parser.add_argument(
+        "--skew-anchor",
+        action="append",
+        default=[],
+        metavar="SOURCE=OBSERVED_UTC@REFERENCE_UTC",
+        help="Anchor pair to compute per-source skew (offset = reference - observed; median across anchors). Repeatable.",
+    )
+    timeline_parser.add_argument(
+        "--apply-skew",
+        action="store_true",
+        help="Sort timeline using adjusted UTC timestamps instead of unadjusted UTC (raw timestamps always retained).",
+    )
+    timeline_parser.set_defaults(func=_cmd_timeline)
+
     validate_parser = subparsers.add_parser(
         "validate",
         help="Validate an envelope JSON file against the frozen v0 schema.",
@@ -290,7 +608,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else EXIT_USAGE_ERROR
         return code if code == 0 else EXIT_USAGE_ERROR
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE_ERROR
 
 
 if __name__ == "__main__":

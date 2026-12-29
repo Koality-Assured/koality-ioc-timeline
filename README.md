@@ -20,9 +20,9 @@
 
 ---
 
-## Status: Slices 0, 1 & 2 (Core IOC Extractor + Rule Packs & URL/UA + Multi-Format Parsers)
+## Status: Slices 0, 1, 2 & 3 (Core IOC Extractor + Rule Packs & URL/UA + Multi-Format Parsers + Timeline Merge & Clock Skew)
 
-This repository implements **Slice 0**, **Slice 1**, and **Slice 2** of `koality-ioc-timeline`:
+This repository implements **Slice 0**, **Slice 1**, **Slice 2**, and **Slice 3** of `koality-ioc-timeline`:
 
 - **Versioned TOML rule packs** (`--pack <path>`, default bundled [`rules/pack-v1/pack.toml`](rules/pack-v1/pack.toml)):
   - Strictly validated TOML schema (`schema_version = "1"`, `id`, `version`, `engine_compat` SemVer range, `[enabled_types]`, `[context]`, `[exclusions]`) separate from engine code.
@@ -51,10 +51,15 @@ This repository implements **Slice 0**, **Slice 1**, and **Slice 2** of `koality
 - **Dual findings outputs**:
   - **Koality Findings Envelope v0 JSON** (`--envelope-out`, or stdout by default), validated against the vendored frozen schema [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (`Koality-Assured/koality-findings-normalizer@fb3e585`), carrying `ext_ioc_type`, `ext_ioc_value`, `ext_ioc_byte_offset`, `ext_ioc_line_byte_offset`, `ext_ioc_context`, `ext_ioc_dedup_count`, and top-level `ext_ioc_pack_*` metadata.
   - **Findings JSONL** (`--findings-out`): one deterministic canonical Envelope v0 finding dict per line.
-- **Path safety**: rejects null bytes (raw and percent-decoded), `..` traversal segments, UNC/network paths, and symlink/NTFS junction ancestors on inputs, `--pack`, and output paths.
+- **Path safety & atomic I/O**: rejects null bytes (raw and percent-decoded), `..` traversal segments, UNC/network paths, trailing separators, Windows drive-relative/rooted-without-drive/ADS paths, reserved DOS device names (`NUL`/`CON`/`PRN`/`AUX`/`COM1–9`/`LPT1–9`), unsafe Unicode (`Cc`/`Cf`/`Cs`/`U+2028`/`U+2029`), and symlink/NTFS junction ancestors across both non-collapsed and `normpath`-collapsed prefixes. Reads use single-descriptor `os.open` (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_BINARY`) with `lstat`/`fstat` `(st_dev, st_ino)` checks and size caps; writes are atomic (`mkstemp` + `os.fsync` + `os.replace`) with output-collision checks and POSIX `os.fchmod` mode preservation.
+- **Timeline merge, plaso `l2tcsv`/TLN ingest & clock-skew reporting (`timeline` subcommand)**:
+  - Ingests filesystem MACB evidence via **plaso `l2tcsv`** (exact 17-column headered CSV, RFC 4180 bounded reader with 64 KiB field cap, 1M row cap, strict column count, no NUL/bare CR, `OverflowError`-safe UTC conversion, ambiguous timezones left unguessed) and **TLN** (headerless 5-column pipe-delimited `Time|Source|Host|User|Description`, pure integer epoch arithmetic safe on Windows and POSIX).
+  - Merges log-derived events with filesystem MACB evidence into a single deterministic timeline sorted by `(has_timestamp, epoch_microseconds, source_path, byte_offset, line_number, event_id)`.
+  - **Clock-skew handling (`anchor-or-explicit-v1`)**: accepts `--source-offset SOURCE=SECONDS` or `--skew-anchor SOURCE=OBSERVED_UTC@REFERENCE_UTC` (exact integer microsecond median across multiple anchors per source; sign convention `adjusted_utc = normalized_utc + offset_seconds`). Raw timestamps (`raw_timestamp`) and unadjusted UTC (`normalized_utc_timestamp`) are **always retained verbatim**; offsets are always reported in metadata (`clock_skew.sources`). Report-only is the default; `--apply-skew` explicitly switches sort ordering to `adjusted_utc_timestamp`.
+  - **Outputs**: timeline JSONL (`--timeline-jsonl`, metadata header row + event rows), formula-injection-neutralized timeline CSV (`--timeline-csv`, prefixing `=`, `+`, `-`, `@`, `\t`, `\r` while keeping validated numeric columns round-trippable), and optional standalone metadata JSON (`--metadata-out`).
 - **Zero network calls and zero LLM calls**.
 
-Capabilities planned for **Slices 3–7** (timeline merge + clock skew, pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
+Capabilities planned for **Slices 4–7** (pivot CSV, offline feed snapshots, container cross-build determinism gate, optional STIX 2.1 export) are **not implemented yet** — see [Roadmap](#roadmap) below.
 
 ## Install
 
@@ -97,6 +102,23 @@ koality-ioc-timeline validate-pack rules/pack-v1/pack.toml
 
 # Validate an envelope JSON file against the frozen v0 schema
 koality-ioc-timeline validate out/envelope.json
+
+# Merge log events with plaso l2tcsv and TLN exports (report-only skew offset)
+koality-ioc-timeline timeline logs/app.log \
+  --l2tcsv fs/plaso.l2tcsv \
+  --tln fs/events.tln \
+  --source-offset fs/plaso.l2tcsv=-300 \
+  --timeline-jsonl out/timeline.jsonl \
+  --timeline-csv out/timeline.csv
+
+# Compute skew from anchor pairs and opt in to sorting by adjusted UTC
+koality-ioc-timeline timeline logs/app.log \
+  --l2tcsv fs/plaso.l2tcsv \
+  --skew-anchor fs/plaso.l2tcsv=2026-12-28T10:06:00Z@2026-12-28T10:01:00Z \
+  --apply-skew \
+  --timeline-jsonl out/timeline.jsonl \
+  --timeline-csv out/timeline.csv \
+  --metadata-out out/timeline-meta.json
 ```
 
 `python -m ioc_timeline.cli` accepts the same arguments.
@@ -172,7 +194,7 @@ pytest tests
 | Slice 0 | Canonical `LogRecord` JSONL, IPv4/IPv6/domain/MD5/SHA-1/SHA-256 extractor, Envelope v0 JSON + findings JSONL, `koality-ioc-timeline` CLI, golden tests | **Implemented** |
 | Slice 1 | Versioned TOML rule packs, URL and User-Agent extraction, capture context, dedup counts | **Implemented** |
 | Slice 2 | Multi-format parsers (JSON-lines, logfmt, RFC 3164/5424 syslog, CEF/LEEF line-mode, auto-detection, `unparsed` passthrough) | **Implemented** |
-| Slice 3 | Timeline merge with plaso `l2tcsv`/TLN CSV exports and clock-skew offset reporting | Planned |
+| Slice 3 | Timeline merge with plaso `l2tcsv`/TLN CSV exports and clock-skew offset reporting | **Implemented** |
 | Slice 4 | Pivot CSV output and versioned schemas for all four outputs | Planned |
 | Slice 5 | Offline pinned threat-feed snapshot matching | Planned |
 | Slice 6 | Cross-container determinism CI gate and published image digest | Planned |

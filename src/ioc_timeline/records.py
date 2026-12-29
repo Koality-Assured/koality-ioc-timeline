@@ -135,7 +135,10 @@ def _normalize_iso_timestamp(
     if parsed.tzinfo is None:
         return None, precision
 
-    utc_dt = parsed.astimezone(timezone.utc)
+    try:
+        utc_dt = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None, precision
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
         return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z", precision
