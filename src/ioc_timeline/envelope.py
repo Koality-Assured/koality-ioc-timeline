@@ -162,10 +162,14 @@ def normalize_rfc3339_utc(value: str) -> str:
         utc_dt = parsed.astimezone(timezone.utc)
     except (ValueError, OverflowError) as exc:
         raise ValueError(f"Timestamp overflows UTC range: {value!r}") from exc
+    base = (
+        f"{utc_dt.year:04d}-{utc_dt.month:02d}-{utc_dt.day:02d}"
+        f"T{utc_dt.hour:02d}:{utc_dt.minute:02d}:{utc_dt.second:02d}"
+    )
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
-        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"
-    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return f"{base}.{frac}Z"
+    return f"{base}Z"
 
 
 def compute_evidence_hash(snippet: str) -> str:

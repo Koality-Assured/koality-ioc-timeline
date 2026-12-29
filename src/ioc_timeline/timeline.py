@@ -231,10 +231,14 @@ def _datetime_to_epoch_us(dt: datetime) -> int:
 
 
 def _format_utc_datetime(dt: datetime) -> str:
+    base = (
+        f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
+        f"T{dt.hour:02d}:{dt.minute:02d}:{dt.second:02d}"
+    )
     if dt.microsecond:
         frac = f"{dt.microsecond:06d}".rstrip("0")
-        return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return f"{base}.{frac}Z"
+    return f"{base}Z"
 
 
 def _apply_offset_utc(
